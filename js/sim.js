@@ -12,7 +12,7 @@
   MODES.rail.name = 'Commuter rail';
   MODES.lightrail = { name: 'Light rail', speed: 40, cap: 400, trackKm: 1100000, platform: 150000, vehicle: 1400000, vehicleDay: 800, maintKmDay: 180, minSpacingM: 300, dwellMin: 0.9, catchM: 800, unlockPax: 50000 };
   MODES.intercity = { name: 'Intercity rail', speed: 160, cap: 700, trackKm: 1200000, platform: 800000, vehicle: 4000000, vehicleDay: 2500, maintKmDay: 100, minSpacingM: 8000, dwellMin: 4, catchM: 2500, unlockPax: 1500000 };
-  MODES.ferry = { name: 'Ferry', speed: 25, cap: 300, trackKm: 150000, platform: 300000, vehicle: 1500000, vehicleDay: 700, maintKmDay: 20, minSpacingM: 500, dwellMin: 3, catchM: 2000, unlockPax: 40000 };
+  MODES.ferry = { name: 'Ferry', speed: 25, cap: 300, trackKm: 150000, platform: 300000, vehicle: 1500000, vehicleDay: 700, maintKmDay: 20, minSpacingM: 500, dwellMin: 3, catchM: 4000, unlockPax: 40000 };
   MODES.coach = { name: 'Coach', speed: 70, cap: 50, trackKm: 120000, platform: 40000, vehicle: 260000, vehicleDay: 420, maintKmDay: 25, minSpacingM: 5000, dwellMin: 6, catchM: 1500, unlockPax: 75000 };
   MODES.plane = { name: 'Plane', speed: 650, cap: 180, trackKm: 3000, platform: 20000000, platDay: 15000, vehicle: 15000000, vehicleDay: 60000, fareMult: 0.2, maintKmDay: 0, minSpacingM: 150000, dwellMin: 35, catchM: 25000, unlockPax: 3000000, straight: true };
   MODES.bus.vlen = 1.7; MODES.coach.vlen = 2.4; MODES.plane.vlen = 3.4; MODES.tram.vlen = 2.2; MODES.lightrail.vlen = 2.6; MODES.metro.vlen = 2.8; MODES.rail.vlen = 3.2; MODES.intercity.vlen = 3.6; MODES.ferry.vlen = 2.4;
@@ -179,11 +179,12 @@
     }
   }
 
-  function reachList(state, sMap, onlyLine) {
+  function reachList(state, sMap, onlyLine, groundOnly) {
     sMap = sMap || stationMap(state);
     var best = new Map(), fx = getFx(state);
     state.lines.forEach(function (L) {
       if (L.stations.length < 2 || (onlyLine !== undefined && L.id !== onlyLine) || fx.strike[L.id]) return;
+      if (groundOnly && MODES[L.mode].straight) return;   // v71: an airport's 25 km pull is for flights only
       var cm = MODES[L.mode].catchM;
       L.stations.forEach(function (id) { if (fx.closed[id]) return; if (!best.has(id) || best.get(id) < cm) best.set(id, cm); });
     });
@@ -303,7 +304,11 @@
     });
 
     // trips between stations (gravity model between homes and jobs)
-    var homeSt = state.blocks.map(function (b) { return nearestReach(b, reach); });
+    // v71: everyday trips (the gravity model below) use the stops people reach on the ground; an airport's 25 km reach only counts for long-distance trips and flights.
+    // Before this, an airport stop that also had a bus, metro or rail line took every home within 25 km as its own, and all their everyday trips went through that one line.
+    var groundReach = reachList(state, sMap, undefined, true);
+    var homeSt = state.blocks.map(function (b) { return nearestReach(b, groundReach); });
+    var homeStAir = state.blocks.map(function (b) { return nearestReach(b, reach); });
     var od = new Map();
     var D0c = BAL.gravityM / state.mpp;                 // grid size only; the exact scale is worked out per origin
     var potential = 0, captured = 0;
@@ -382,7 +387,7 @@
         var key = Math.floor(b.x / cellPx) + ',' + Math.floor(b.y / cellPx), c = cells.get(key);
         if (!c) { c = { x: 0, y: 0, w: 0 }; cells.set(key, c); }
         c.x += b.x * a; c.y += b.y * a; c.w += a;
-        var st = homeSt[i];
+        var st = homeStAir[i];
         if (st !== null) { popAt.set(st, (popAt.get(st) || 0) + b.pop); attrAt.set(st, (attrAt.get(st) || 0) + a); }
       });
       if (popAt.size < 1 || attrAt.size < 2) return;
@@ -419,7 +424,7 @@
         var key = Math.floor(b.x / cellPx) + ',' + Math.floor(b.y / cellPx), c = cells.get(key);
         if (!c) { c = { x: 0, y: 0, w: 0 }; cells.set(key, c); }
         c.x += b.x * a; c.y += b.y * a; c.w += a;
-        var st = homeSt[i];
+        var st = homeStAir[i];
         if (st !== null) popAt.set(st, (popAt.get(st) || 0) + b.pop);
       });
       var far = [];
