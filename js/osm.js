@@ -161,7 +161,108 @@
     return blocks;
   }
 
+  /* ---------- v73: real stops and landmarks ---------- */
+  // What counts as a real stop for each mode, and how far from the tap to look (metres).
+  var STOP_TAGS = {
+    bus: { r: 120, q: ['node["highway"="bus_stop"]["name"]', 'nwr["amenity"="bus_station"]["name"]'] },
+    coach: { r: 300, q: ['nwr["amenity"="bus_station"]["name"]', 'node["highway"="bus_stop"]["name"]'] },
+    tram: { r: 150, q: ['node["railway"="tram_stop"]["name"]', 'node["public_transport"="stop_position"]["tram"="yes"]["name"]'] },
+    lightrail: { r: 300, q: ['node["railway"~"^(station|halt|tram_stop)$"]["name"]'] },
+    metro: { r: 300, q: ['node["station"="subway"]["name"]', 'node["railway"="station"]["name"]'] },
+    rail: { r: 350, q: ['node["railway"~"^(station|halt)$"]["name"]'] },
+    intercity: { r: 500, q: ['node["railway"="station"]["name"]'] },
+    ferry: { r: 600, q: ['nwr["amenity"="ferry_terminal"]["name"]', 'node["public_transport"="stop_position"]["ferry"="yes"]["name"]'] },
+    plane: { r: 15000, q: ['nwr["aeroway"="aerodrome"]["iata"]["name"]'] },
+    any: { r: 150, q: ['node["railway"~"^(station|halt|tram_stop)$"]["name"]', 'node["highway"="bus_stop"]["name"]', 'nwr["amenity"="ferry_terminal"]["name"]'] }
+  };
+  function stopQuery(mode, lat, lng) {
+    var t = STOP_TAGS[mode] || STOP_TAGS.any, around = '(around:' + t.r + ',' + lat.toFixed(6) + ',' + lng.toFixed(6) + ')';
+    return '[out:json][timeout:20];(' + t.q.map(function (q) { return q + around + ';'; }).join('') + ');out center tags 60;';
+  }
+  /* Picks the best real stop: the earlier tag groups in STOP_TAGS win, then the nearest. Returns { name, lat, lng, d } or null. */
+  function pickStop(mode, els, lat, lng) {
+    var t = STOP_TAGS[mode] || STOP_TAGS.any, best = null;
+    function rank(tags) {
+      for (var i = 0; i < t.q.length; i++) {
+        var ok = t.q[i].match(/\["([^"]+)"(?:(=|~)"([^"]+)")?\]/g).every(function (part) {
+          var m = part.match(/\["([^"]+)"(?:(=|~)"([^"]+)")?\]/), v = tags[m[1]];
+          if (v === undefined) return false;
+          if (!m[2]) return true;
+          return m[2] === '=' ? v === m[3] : new RegExp(m[3]).test(v);
+        });
+        if (ok) return i;
+      }
+      return 9;
+    }
+    (els || []).forEach(function (e) {
+      var la = e.lat !== undefined ? e.lat : e.center && e.center.lat, lo = e.lon !== undefined ? e.lon : e.center && e.center.lon;
+      if (la === undefined || !e.tags || !e.tags.name) return;
+      var d = Math.hypot((la - lat) * 111320, (lo - lng) * 111320 * Math.cos(lat * Math.PI / 180)), r = rank(e.tags);
+      if (!best || r < best.r || (r === best.r && d < best.d)) best = { name: e.tags['name:en'] && mode === 'plane' ? e.tags['name:en'] : e.tags.name, lat: la, lng: lo, d: d, r: r };
+    });
+    return best;
+  }
+
+  /* v74: one query for many stops at once: every tag group of the given modes inside a box. */
+  function stopsBoxQuery(modes, b) {
+    var box = '(' + [b.s, b.w, b.n, b.e].map(function (v) { return v.toFixed(5); }).join(',') + ')', seen = {}, parts = [];
+    modes.forEach(function (m) { (STOP_TAGS[m] || STOP_TAGS.any).q.forEach(function (q) { if (!seen[q]) { seen[q] = 1; parts.push(q + box + ';'); } }); });
+    return '[out:json][timeout:60];(' + parts.join('') + ');out center tags 3000;';
+  }
+  function waterQuery(lat, lng, r) {
+    var around = '(around:' + (r || 600) + ',' + lat.toFixed(6) + ',' + lng.toFixed(6) + ')';
+    return '[out:json][timeout:20];(way["natural"="coastline"]' + around + ';nwr["natural"="water"]' + around + ';way["waterway"~"^(river|canal|riverbank)$"]' + around + ';nwr["water"]' + around + ';);out ids 1;';
+  }
+
+  // Landmarks: places people travel to. w = extra visitors a day as raw jobs (the chunk job scale is applied in game.js); 0 = shown only (already counted as jobs).
+  var LANDMARK = {
+    stadium: { icon: '🏟', w: 400, label: 'stadium' },
+    themepark: { icon: '🎢', w: 300, label: 'theme park' },
+    zoo: { icon: '🦁', w: 200, label: 'zoo' },
+    mall: { icon: '🛍', w: 250, label: 'shopping centre' },
+    attraction: { icon: '⭐', w: 120, label: 'sight' },
+    museum: { icon: '🏛', w: 100, label: 'museum' },
+    university: { icon: '🎓', w: 0, label: 'university' },
+    hospital: { icon: '🏥', w: 0, label: 'hospital' }
+  };
+  function landmarkQuery(b, timeoutSec) {
+    var box = '(' + [b.s, b.w, b.n, b.e].map(function (v) { return v.toFixed(5); }).join(',') + ')';
+    return '[out:json][timeout:' + (timeoutSec || 60) + '];(' +
+      'nwr["leisure"="stadium"]["name"]' + box + ';' +
+      'nwr["tourism"~"^(theme_park|zoo|museum)$"]["name"]' + box + ';' +
+      'nwr["tourism"="attraction"]["name"]["wikipedia"]' + box + ';' +
+      'nwr["shop"="mall"]["name"]' + box + ';' +
+      'nwr["amenity"~"^(university|hospital)$"]["name"]' + box + ';' +
+      ');out center tags 400;';
+  }
+  function landmarkKind(t) {
+    if (t.leisure === 'stadium') return 'stadium';
+    if (t.tourism === 'theme_park') return 'themepark';
+    if (t.tourism === 'zoo') return 'zoo';
+    if (t.tourism === 'museum') return 'museum';
+    if (t.tourism === 'attraction') return 'attraction';
+    if (t.shop === 'mall') return 'mall';
+    if (t.amenity === 'university') return 'university';
+    if (t.amenity === 'hospital') return 'hospital';
+    return null;
+  }
+  /* -> [{ id, name, kind, lat, lng }], one per name and kind (a campus mapped in many parts is kept once). */
+  function parseLandmarks(els) {
+    var out = [], seen = {};
+    (els || []).forEach(function (e) {
+      if (!e.tags || !e.tags.name) return;
+      var k = landmarkKind(e.tags); if (!k) return;
+      var la = e.lat !== undefined ? e.lat : e.center && e.center.lat, lo = e.lon !== undefined ? e.lon : e.center && e.center.lon;
+      if (la === undefined) return;
+      var key = k + '|' + e.tags.name.toLowerCase();
+      if (seen[key]) return; seen[key] = 1;
+      out.push({ id: e.type[0] + e.id, name: e.tags.name, kind: k, lat: la, lng: lo });
+    });
+    return out;
+  }
+
   var api = {
+    STOP_TAGS: STOP_TAGS, stopQuery: stopQuery, pickStop: pickStop, stopsBoxQuery: stopsBoxQuery, waterQuery: waterQuery, LANDMARK: LANDMARK, landmarkQuery: landmarkQuery, parseLandmarks: parseLandmarks,
     CFG: CFG, bboxFor: bboxFor, buildQuery: buildQuery, chunkAt: chunkAt, chunkBox: chunkBox, chunksIn: chunksIn, unionBox: unionBox,
     collectSamples: collectSamples, calibrate: calibrate, buildChunkBlocks: buildChunkBlocks
   };

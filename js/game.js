@@ -19,7 +19,7 @@
   var state = null, centerPx = null;
   var gfx = new Map();
   var V = { cx: 0, cy: 0, s: 1, w: 0, h: 0 };
-  var ui = { tool: 'move', editing: null, selLine: null, selStation: null, sheet: 'none', speed: 1, dayProg: 0, showDemand: true, view: { waiting: true, names: true, vehicles: true, markers: true, chunks: true, hide: {} }, hover: null, pendingStation: null, lastS: 0, hint: false };
+  var ui = { tool: 'move', editing: null, selLine: null, selStation: null, sheet: 'none', speed: 1, dayProg: 0, showDemand: true, view: { waiting: true, names: true, vehicles: true, markers: true, chunks: true, landmarks: true, snap: true, hide: {} }, hover: null, pendingStation: null, lastS: 0, hint: false };
   var saveTimer = null;
   var tileErrors = 0, tilesLoaded = false;
   function noTiles() { return tileErrors >= 4 && !tilesLoaded; }
@@ -454,6 +454,7 @@
     drawLines();
     drawVehicles(dt);
     drawPreview();
+    drawLandmarks();
     drawWalks();
     drawStations();
   }
@@ -500,7 +501,7 @@
     if (ui.tool === 'station') {
       if (hit) return selectStation(hit.id);
       var r = S.addStation(state, g.x, g.y);
-      if (!r.ok) toast(r.msg); else { toast('Station built, ' + fmt(BAL.stationCost)); queueName(r.id); afterChange(); }
+      if (!r.ok) toast(r.msg); else { toast('Station built, ' + fmt(BAL.stationCost)); queueName(r.id); queueReal(r.id, 'any'); afterChange(); }
       return;
     }
     if (hit) return selectStation(hit.id);
@@ -553,7 +554,7 @@
       return toast(res.msg);
     }
     ui.hint = false;
-    if (created) queueName(sid);
+    if (created) { queueName(sid); queueReal(sid, L.mode); }
     toast(res.loop ? 'Loop closed, ' + fmt(res.cost) : 'Stop added, ' + fmt(res.cost + (created ? BAL.stationCost : 0)) + (res.note ? '. ' + res.note : ''));
     afterChange();
   }
@@ -602,6 +603,182 @@
 
   /* ---------- station names from OpenStreetMap (Nominatim reverse geocoding, one request per second) ---------- */
   var nameQueue = [], nameBusy = false;
+  /* ---------- v73: real stops ---------- */
+  var realQ = [], realBusy = false;
+  function queueReal(id, mode, manual) {
+    if (!manual && !ui.view.snap) return;
+    realQ.push({ id: id, mode: mode, manual: !!manual });
+    pumpReal();
+  }
+  function modeOfStation(id) {
+    var best = null;
+    state.lines.forEach(function (L) { if (L.stations.indexOf(id) >= 0 && (!best || S.MODE_ORDER.indexOf(L.mode) > S.MODE_ORDER.indexOf(best))) best = L.mode; });
+    return best || 'any';
+  }
+  function pumpReal() {
+    if (realBusy || !realQ.length || !state) return;
+    var job = realQ.shift(), st = state, s = S.stationMap(st).get(job.id);
+    if (!s || (s.custom && !job.manual)) return pumpReal();
+    var ll = map.unproject(L.point(centerPx.x + s.x, centerPx.y + s.y), Z), t = TGOsm.STOP_TAGS[job.mode] || TGOsm.STOP_TAGS.any;
+    var dLat = t.r / 111320, dLng = t.r / (111320 * Math.cos(ll.lat * Math.PI / 180));
+    realBusy = true;
+    if (job.manual) toast('Looking for a real stop near ' + s.name + '…', 2500);
+    fetchOverpass(TGOsm.stopQuery(job.mode, ll.lat, ll.lng), 30000, null, { s: ll.lat - dLat, n: ll.lat + dLat, w: ll.lng - dLng, e: ll.lng + dLng })
+      .then(function (json) { if (st === state) applyReal(st, s, job, TGOsm.pickStop(job.mode, json && json.elements, ll.lat, ll.lng)); })
+      .catch(function (e) { if (job.manual) toast('Could not look up real stops right now (' + ((e && e.message) || 'no answer') + '). Try again in a bit.', 4500); })
+      .then(function () { setTimeout(function () { realBusy = false; pumpReal(); }, 700); });
+  }
+  /* A stop may move onto the real one only if it stays clear of other stops and keeps the minimum spacing on its lines. */
+  function canMoveTo(st, s, p) {
+    var sMap = S.stationMap(st), ms = S.mScale(st, p.y), ok = true;
+    st.stations.forEach(function (o) { if (o !== s && Math.hypot(o.x - p.x, o.y - p.y) * ms < 30) ok = false; });
+    st.lines.forEach(function (L) {
+      var i = L.stations.indexOf(s.id); if (i < 0) return;
+      var need = MODES[L.mode].minSpacingM || 0;
+      [i - 1, i + 1, L.stations.lastIndexOf(s.id) - 1, L.stations.lastIndexOf(s.id) + 1].forEach(function (j) {
+        var nb = sMap.get(L.stations[j]); if (!nb || nb === s) return;
+        if (Math.hypot(nb.x - p.x, nb.y - p.y) * ms < need * 0.95) ok = false;
+      });
+    });
+    return ok;
+  }
+  function applyReal(st, s, job, r, silent) {
+    if (!r) {
+      if (job.manual) toast('No real stop found near ' + s.name, 3500);
+      else if (job.mode === 'ferry' && !silent) checkWater(st, s);
+      return { named: false, moved: false };
+    }
+    var name = r.name.length > 28 ? r.name.slice(0, 27) + '…' : r.name, p = projFn(r.lat, r.lng), moved = false;
+    if (r.d > 8 && canMoveTo(st, s, p)) { s.x = p.x; s.y = p.y; moved = true; }
+    if (!s.custom || job.manual) { s.name = name; s.named = true; s.real = true; s.custom = false; }
+    if (silent) return { named: true, moved: moved };
+    if (moved) afterChange(); else { scheduleSave(); if (ui.sheet === 'station') renderSheet(); }
+    toast('Real stop: ' + name + (moved ? ' (moved ' + Math.round(r.d) + ' m)' : ''), 2600);
+    return { named: true, moved: moved };
+  }
+  /* v74: a ferry stop with no ferry terminal nearby: warn if there is no water within 600 m either (map data can be patchy, so it only warns). */
+  function checkWater(st, s) {
+    var ll = map.unproject(L.point(centerPx.x + s.x, centerPx.y + s.y), Z), d = 0.006;
+    fetchOverpass(TGOsm.waterQuery(ll.lat, ll.lng, 600), 25000, null, { s: ll.lat - d, n: ll.lat + d, w: ll.lng - d * 1.8, e: ll.lng + d * 1.8 }).then(function (json) {
+      if (st === state && json && json.elements && !json.elements.length) toast('⚠ ' + s.name + ' does not look like it is near water. A ferry stop should be on the shore.', 6000);
+    }).catch(function () { /* no answer: say nothing */ });
+  }
+
+  /* v74: real stops for every stop at once, one map request per area instead of one per stop. */
+  var realAll = null;
+  function startRealAll() {
+    var sMap = S.stationMap(state), groups = {}, planes = [], n = 0;
+    state.stations.forEach(function (st0) {
+      if (st0.custom) return;
+      var mode = modeOfStation(st0.id);
+      if (mode === 'any' && !state.lines.some(function (L) { return L.stations.indexOf(st0.id) >= 0; })) return;
+      if (mode === 'plane') { planes.push(st0.id); return; }
+      var ll = map.unproject(L.point(centerPx.x + st0.x, centerPx.y + st0.y), Z), k = TGOsm.chunkAt(ll.lat, ll.lng);
+      (groups[k] || (groups[k] = [])).push({ id: st0.id, mode: mode, lat: ll.lat, lng: ll.lng }); n++;
+    });
+    realAll = { list: Object.keys(groups).map(function (k) { return groups[k]; }), done: 0, total: Object.keys(groups).length, named: 0, moved: 0, busy: false };
+    planes.forEach(function (id) { queueReal(id, 'plane', false); });
+    toast('Looking up real stops for ' + (n + planes.length) + ' stops in ' + realAll.total + ' areas…', 4000);
+    pumpRealAll();
+  }
+  function pumpRealAll() {
+    if (!realAll || realAll.busy || !state) return;
+    if (!realAll.list.length) {
+      var ra = realAll; realAll = null;
+      afterChange();
+      toast('Real stops: ' + ra.named + ' stops got their real name, ' + ra.moved + ' moved onto the real spot.', 6000);
+      return;
+    }
+    var grp = realAll.list.shift(), st = state, modes = [], r0 = 0;
+    grp.forEach(function (g) { if (modes.indexOf(g.mode) < 0) modes.push(g.mode); r0 = Math.max(r0, (TGOsm.STOP_TAGS[g.mode] || TGOsm.STOP_TAGS.any).r); });
+    var la = grp.map(function (g) { return g.lat; }), lo = grp.map(function (g) { return g.lng; }), lat0 = la[0];
+    var dLat = r0 / 111320, dLng = r0 / (111320 * Math.cos(lat0 * Math.PI / 180));
+    var box = { s: Math.min.apply(null, la) - dLat, n: Math.max.apply(null, la) + dLat, w: Math.min.apply(null, lo) - dLng, e: Math.max.apply(null, lo) + dLng };
+    realAll.busy = true;
+    fetchOverpass(TGOsm.stopsBoxQuery(modes, box), 70000, null, box).then(function (json) {
+      if (st !== state || !realAll) return;
+      var els = (json && json.elements) || [], sMap = S.stationMap(st);
+      grp.forEach(function (g) {
+        var s0 = sMap.get(g.id); if (!s0 || s0.custom) return;
+        var rad = (TGOsm.STOP_TAGS[g.mode] || TGOsm.STOP_TAGS.any).r, cosl = Math.cos(g.lat * Math.PI / 180);
+        var near = els.filter(function (e) {
+          var a = e.lat !== undefined ? e.lat : e.center && e.center.lat, b = e.lon !== undefined ? e.lon : e.center && e.center.lon;
+          return a !== undefined && Math.hypot((a - g.lat) * 111320, (b - g.lng) * 111320 * cosl) <= rad;
+        });
+        var res = applyReal(st, s0, { mode: g.mode, manual: false }, TGOsm.pickStop(g.mode, near, g.lat, g.lng), true);
+        if (res.named) realAll.named++; if (res.moved) realAll.moved++;
+      });
+      relayout(); scheduleSave();
+    }).catch(function () { /* this area failed: skip it */ }).then(function () {
+      if (!realAll) return;
+      realAll.done++; realAll.busy = false;
+      if (ui.sheet === 'save') renderSheet();
+      setTimeout(pumpRealAll, 600);
+    });
+  }
+
+  /* ---------- v73: landmarks, loaded in the background for every area that has homes and jobs ---------- */
+  var lmBusy = false, lmFail = {};
+  function lmInfo() {
+    var keys = Object.keys(state.chunks || {}), done = state.lmDone || {};
+    return { total: keys.length, done: keys.filter(function (k) { return done[k]; }).length, found: (state.landmarks || []).length };
+  }
+  function pumpLandmarks() {
+    if (!state || lmBusy || nBusy() || bulk.on || coolUntil > Date.now() || state.source !== 'osm') return;
+    if (!state.landmarks) state.landmarks = [];
+    if (!state.lmDone) state.lmDone = {};
+    var now = Date.now(), keys = Object.keys(state.chunks).filter(function (k) { return !state.lmDone[k] && !(lmFail[k] > now - 300000); });
+    if (!keys.length) return;
+    var sMap = S.stationMap(state), pts = [];
+    state.lines.forEach(function (L) { if (L.stations.length >= 2) L.stations.forEach(function (id) { var q = sMap.get(id); if (q) pts.push(q); }); });
+    function score(k) {
+      var b = chunkPxBounds(k), cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, d = Infinity;
+      for (var i = 0; i < pts.length; i += Math.max(1, Math.floor(pts.length / 400))) d = Math.min(d, Math.hypot(pts[i].x - cx, pts[i].y - cy));
+      return d;
+    }
+    var key = keys.reduce(function (a, k) { return score(k) < score(a) ? k : a; });
+    var st = state, box = TGOsm.chunkBox(key);
+    lmBusy = true;
+    fetchOverpass(TGOsm.landmarkQuery(box, 50), 70000, null, box).then(function (json) {
+      if (st !== state) return;
+      var have = {}; st.landmarks.forEach(function (l) { have[l.id] = 1; });
+      TGOsm.parseLandmarks(json && json.elements).forEach(function (l) {
+        if (have[l.id]) return;
+        var p = projFn(l.lat, l.lng), def = TGOsm.LANDMARK[l.kind];
+        st.landmarks.push({ id: l.id, name: l.name, kind: l.kind, x: p.x, y: p.y });
+        if (def.w > 0) st.blocks.push({ x: p.x, y: p.y, pop: 0, jobs: Math.round(def.w * (st.jobScale || TGOsm.CFG.defaultScale)), cap: 0, jcap: 0, lm: l.id });   // visitors: an extra job-like draw that does not grow
+      });
+      st.lmDone[key] = 1;
+      scheduleSave();
+      if (ui.sheet === 'save') renderSheet();
+    }).catch(function () { lmFail[key] = Date.now(); }).then(function () { lmBusy = false; });
+  }
+  setInterval(pumpLandmarks, 2500);
+  function landmarksNear(s, maxM) {
+    var ms = S.mScale(state, s.y);
+    return (state.landmarks || []).map(function (l) { return { l: l, d: Math.hypot(l.x - s.x, l.y - s.y) * ms }; })
+      .filter(function (o) { return o.d <= maxM; }).sort(function (a, b) { return a.d - b.d; });
+  }
+  function drawLandmarks() {
+    if (!ui.view.landmarks || !state.landmarks || !state.landmarks.length || V.s < 0.45) return;
+    var big = V.s >= 0.9;
+    ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    state.landmarks.forEach(function (l) {
+      var def = TGOsm.LANDMARK[l.kind]; if (!def) return;
+      if (!big && def.w === 0) return;   // universities and hospitals only when zoomed in
+      var p = toScreen(l);
+      if (p.x < -40 || p.x > V.w + 40 || p.y < -30 || p.y > V.h + 30) return;
+      ctx.globalAlpha = 0.95; ctx.font = (big ? 18 : 14) + 'px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
+      ctx.fillText(def.icon, p.x, p.y);
+      if (V.s >= 1.3 || (big && def.w >= 200)) {
+        ctx.font = '600 11px system-ui, sans-serif'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.fillStyle = '#F4E3B2';
+        var nm = l.name.length > 26 ? l.name.slice(0, 25) + '…' : l.name;
+        ctx.strokeText(nm, p.x, p.y + 15); ctx.fillText(nm, p.x, p.y + 15);
+      }
+    });
+    ctx.restore();
+  }
+
   function queueName(id) {
     if (nameQueue.indexOf(id) < 0) nameQueue.push(id);
     pumpNames();
@@ -821,7 +998,11 @@
       toggleRow('names', 'Station names', 'Shown when zoomed in', v.names) +
       toggleRow('vehicles', 'Vehicles', 'The moving buses, trains and so on', v.vehicles) +
       toggleRow('markers', 'Goals and events', 'Gold goal rings, green rush rings, closures', v.markers) +
-      '</div>';
+      toggleRow('landmarks', 'Landmarks', 'Stadiums, sights, museums, universities, hospitals', v.landmarks) +
+      '</div><div class="muted small"><b>Building</b></div><div class="togglelist">' +
+      toggleRow('snap', 'Use real stops', 'A new stop moves onto the nearest real station or stop and takes its name', v.snap) +
+      '</div>' + (state.source === 'osm' ? (realAll ? '<div class="muted small">Real stops for all stops: ' + realAll.done + ' of ' + realAll.total + ' areas done, ' + realAll.named + ' renamed, ' + realAll.moved + ' moved…</div>'
+        : '<button type="button" class="btn" data-act="realall">Use real stops for all my stops</button><div class="muted small">Renames your stops after the real stop or station nearby and moves them onto it where the spacing allows. Names you typed yourself are kept.</div>') : '');
     var present = S.MODE_ORDER.filter(function (k) { return state.lines.some(function (L) { return L.mode === k; }); });
     if (present.length > 1) {
       h += '<div class="muted small"><b>Lines by mode</b> (hidden lines still run and earn money)</div><div class="togglelist">';
@@ -1028,13 +1209,13 @@
     try {
       var o = JSON.parse(window.localStorage.getItem(VIEW_KEY) || 'null');
       if (!o) return;
-      ['waiting', 'names', 'vehicles', 'markers', 'chunks'].forEach(function (k) { if (o[k] === false) ui.view[k] = false; });
+      ['waiting', 'names', 'vehicles', 'markers', 'chunks', 'landmarks', 'snap'].forEach(function (k) { if (o[k] === false) ui.view[k] = false; });
       if (o.hide && typeof o.hide === 'object') ui.view.hide = o.hide;
       if (o.demand === false) ui.showDemand = false;
     } catch (e) { /* ignore */ }
   }
   function saveView() {
-    try { window.localStorage.setItem(VIEW_KEY, JSON.stringify({ waiting: ui.view.waiting, names: ui.view.names, vehicles: ui.view.vehicles, markers: ui.view.markers, chunks: ui.view.chunks, hide: ui.view.hide, demand: ui.showDemand })); } catch (e) { /* ignore */ }
+    try { window.localStorage.setItem(VIEW_KEY, JSON.stringify({ waiting: ui.view.waiting, names: ui.view.names, vehicles: ui.view.vehicles, markers: ui.view.markers, chunks: ui.view.chunks, landmarks: ui.view.landmarks, snap: ui.view.snap, hide: ui.view.hide, demand: ui.showDemand })); } catch (e) { /* ignore */ }
   }
   function lineShown(L) { return !ui.view.hide[L.mode]; }
   /* A station is hidden only when every line through it is hidden. Stations with no line stay visible. */
@@ -1239,7 +1420,10 @@
     }
     h += '<div class="btnrow"><button type="button" class="btn primary" data-act="linefrom">New line from here</button>' +
       '<button type="button" class="btn" data-act="srename">Rename</button>' +
+      (state.source === 'osm' ? '<button type="button" class="btn" data-act="realstop">' + (s.real ? 'Look up real stop again' : 'Use the real stop here') + '</button>' : '') +
       (serving.length ? '' : '<button type="button" class="btn danger" data-act="rmstation">Remove station</button>') + '</div>';
+    var nearL = landmarksNear(s, 800).slice(0, 4);
+    if (nearL.length) h += '<p class="muted small">Nearby: ' + nearL.map(function (o) { var d = TGOsm.LANDMARK[o.l.kind]; return d.icon + ' <b>' + esc(o.l.name) + '</b> (' + d.label + ', ' + Math.round(o.d / 10) * 10 + ' m)'; }).join(' · ') + '</p>';
     return h;
   }
 
@@ -1284,6 +1468,8 @@
         break;
       }
       case 'rename': ui.renaming = true; renderSheet(); setTimeout(function () { var i = $('lineNameInput'); if (i) { i.focus(); i.select(); } }, 30); break;
+      case 'realall': if (!realAll && confirm('Look up the real stop for every stop on your lines? Stops get the real name and move onto the real spot where the spacing allows. Names you typed yourself are kept.')) { startRealAll(); renderSheet(); } break;
+      case 'realstop': if (ui.selStation) queueReal(ui.selStation, modeOfStation(ui.selStation), true); break;
       case 'srename': ui.renamingStation = true; renderSheet(); setTimeout(function () { var i = $('stationNameInput'); if (i) { i.focus(); i.select(); } }, 30); break;
       case 'scancel': ui.renamingStation = false; renderSheet(); break;
       case 'ssave': {
@@ -1293,7 +1479,9 @@
           if (nm2) { st2.name = nm2; st2.named = true; st2.custom = true; }
           else { st2.custom = false; st2.named = false; st2.name = 'Stop ' + st2.id; queueName(st2.id); }   // back to the automatic street name
         }
-        ui.renamingStation = false; renderSheet(); scheduleSave(); break;
+        ui.renamingStation = false;
+        if (window.TGGoals) handleEvents(TGGoals.check(state));   // v72: a naming goal finishes at once, not at the end of the day
+        updateHud(); renderSheet(); scheduleSave(); break;
       }
       case 'cancelrename': ui.renaming = false; renderSheet(); break;
       case 'saverename':
@@ -1658,6 +1846,8 @@
       [[1, 'Careful'], [2, 'Normal'], [3, 'Fast']].map(function (o) { return '<button type="button" class="btn' + (bulk.speed === o[0] ? ' primary' : '') + '" data-act="speed" data-id="' + o[0] + '">' + o[1] + ' (' + o[0] + ')</button>'; }).join('') + '</span>';
     if (ni.per.some(function (x) { return x.ckMissing; })) h += '<button type="button" class="btn' + (bulk.core ? ' primary' : '') + '" data-act="corefirst">' + (bulk.core ? 'Loading the centre of each stop first…' : 'Load the centre of each stop first (airports first)') + '</button>';
     if (ni.missing.length) h += '<button type="button" class="btn big ' + (bulk.on ? '' : 'primary') + '" data-act="bulkload">' + (bulk.on ? 'Stop loading' : 'Load data around my stops') + '</button>';
+    if (state.landmarks || state.lmDone) { var li = lmInfo(); h += '<span class="muted small">Landmarks: ' + li.done + ' of ' + li.total + ' areas checked, ' + num(li.found) + ' found' + (li.done < li.total ? ' (loads in the background when nothing else is loading)' : '') + '</span>'; }
+    else h += '<span class="muted small">Landmarks load in the background once the homes and jobs above are in.</span>';
     return h + '</div>';
   }
   function worldParams() {

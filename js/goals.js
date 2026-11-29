@@ -171,7 +171,11 @@
     match: {
       good: true,
       needs: function (st, c) { return c.stations.length > 0; },
-      build: function (st, e, c) { var s = pick(st, c.stations); e.x = s.x; e.y = s.y; e.stationId = s.id; e.r = 1200; e.mult = 4; e.until = st.day + 1; e.title = 'Big match near ' + s.name; e.text = 'A rush of riders around this stop for 2 days.'; }
+      build: function (st, e, c) {
+        var sd = lmServed(st).filter(function (l) { return l.kind === 'stadium'; });
+        if (sd.length) { var l = pick(st, sd); e.x = l.x; e.y = l.y; e.r = 1200; e.mult = 4; e.until = st.day + 1; e.title = 'Big match at ' + l.name; e.text = 'A rush of fans around the stadium for 2 days.'; return; }   // v73: a real stadium you serve
+        var s = pick(st, c.stations); e.x = s.x; e.y = s.y; e.stationId = s.id; e.r = 1200; e.mult = 4; e.until = st.day + 1; e.title = 'Big match near ' + s.name; e.text = 'A rush of riders around this stop for 2 days.';
+      }
     },
     concert: spotEvent('Concert', 'A sold-out show: a big rush of riders for one day.', 1000, 3.5, 1),
     market: spotEvent('Market days', 'A busy market keeps the area full for 5 days.', 800, 2, 5),
@@ -229,6 +233,13 @@
    ['South America', 'AR BO BR CL CO EC GY PE PY SR UY VE'],
    ['Africa', 'AO BF BI BJ BW CD CF CG CI CM CV DJ DZ EG ER ET GA GH GM GN GQ GW KE KM LR LS LY MA MG ML MR MU MW MZ NA NE NG RW SC SD SL SN SO SS ST SZ TD TG TN TZ UG ZA ZM ZW'],
    ['Oceania', 'AU FJ NZ PG SB VU WS TO']].forEach(function (c) { c[1].split(' ').forEach(function (k) { CONTINENT[k] = c[0]; }); });
+  var LM_W = { stadium: 400, themepark: 300, zoo: 200, mall: 250, attraction: 120, museum: 100 }, LM_ICON = { stadium: '🏟', themepark: '🎢', zoo: '🦁', mall: '🛍', attraction: '⭐', museum: '🏛' };
+  function lmServed(state) {   // landmarks with a stop on a working line within 400 m
+    var sMap = S.stationMap(state), pts = [], out = [];
+    working(state).forEach(function (L) { L.stations.forEach(function (id) { var q = sMap.get(id); if (q) pts.push(q); }); });
+    (state.landmarks || []).forEach(function (l) { if (!LM_W[l.kind]) return; for (var i = 0; i < pts.length; i++) if (distM(state, pts[i], l) <= 400) { out.push(l); return; } });
+    return out;
+  }
   function pickUsed(state, m, filter) {
     var c = Object.keys(m.modeCount).filter(filter || function () { return true; });
     return c.length ? c[Math.floor(rnd(state) * c.length) % c.length] : null;
@@ -486,6 +497,18 @@
       var N = m.stops + 8;
       return { kind: 'contract', title: 'Open 8 new stops within 15 days', desc: 'Have ' + N + ' stops on working lines (you have ' + m.stops + ' now). No penalty if you miss it.', target: N, days: 15, reward: round5k(base * 1.4) };
     },
+    landmark: function (state, m, base) {   // v73: serve a real landmark
+      var lms = (state.landmarks || []).filter(function (l) { return LM_W[l.kind]; });
+      if (!lms.length || !m.lines) return null;
+      var served = {}; lmServed(state).forEach(function (l) { served[l.id] = 1; });
+      var sMap = S.stationMap(state), pts = [];
+      working(state).forEach(function (L) { L.stations.forEach(function (id) { var q = sMap.get(id); if (q) pts.push(q); }); });
+      var c = lms.filter(function (l) { if (served[l.id]) return false; for (var i = 0; i < pts.length; i += Math.max(1, Math.floor(pts.length / 300))) if (distM(state, pts[i], l) < 50000) return true; return false; });
+      if (!c.length) return null;
+      c.sort(function (a, b) { return LM_W[b.kind] - LM_W[a.kind]; });
+      var l = c[Math.floor(rnd(state) * Math.min(12, c.length)) % Math.min(12, c.length)];
+      return { kind: 'build', title: 'Serve ' + l.name, desc: LM_ICON[l.kind] + ' Put a stop on a working line within 400 m of this ' + ({ stadium: 'stadium', themepark: 'theme park', zoo: 'zoo', mall: 'shopping centre', attraction: 'famous sight', museum: 'museum' })[l.kind] + '. Tap Show on map.', spot: { x: l.x, y: l.y }, target: 1, reward: round5k(base * 1.4) };
+    },
     // ---- v66: more goals for big networks ----
     loop: function (state, m, base) {
       if (m.lines < 2) return null;
@@ -579,6 +602,7 @@
       case 'dailyriders': case 'ridersoon': f = st.riders / g.target; text = num(st.riders) + ' of ' + num(g.target) + ' a day'; break;
       case 'profit': f = st.profit / g.target; text = money(st.profit) + ' of ' + money(g.target) + ' a day'; break;
       case 'balance': f = state.balance / g.target; text = money(state.balance) + ' of ' + money(g.target); break;
+      case 'landmark':
       case 'spot': {
         var sMap = S.stationMap(state), hit = false;
         working(state).forEach(function (L) { L.stations.forEach(function (id) { var s = sMap.get(id); if (s && distM(state, s, g.spot) <= 400) hit = true; }); });
@@ -675,7 +699,7 @@
     return added;
   }
   function remember(G, key) { if (!G.recent) G.recent = []; G.recent.unshift(key); if (G.recent.length > 12) G.recent.length = 12; }
-  function kindOf(key) { return { linelen: 'build', places: 'build', countries: 'build', lines: 'build', modeline: 'build', pax: 'numbers', dailyriders: 'numbers', profit: 'numbers', balance: 'numbers', spot: 'contract', ridersoon: 'contract', busonly: 'challenge', allprofit: 'challenge', airline: 'challenge', starline: 'challenge', hub: 'build', fleet: 'numbers', stops: 'build', modemix: 'build', longstops: 'build', crossborder: 'build', modekm: 'build', namer: 'build', reachpop: 'numbers', reachjobs: 'numbers', busyline: 'numbers', waiting: 'challenge', quickbal: 'contract', quickprofit: 'contract', quickstops: 'contract', loop: 'build', modehub: 'build', continents: 'build', airhub: 'build', modefleet: 'numbers', moderiders: 'numbers', modecount: 'build', groundkm: 'build', netmodes: 'build', longflight: 'build', rescue: 'contract', quickplace: 'contract' }[key]; }
+  function kindOf(key) { return { linelen: 'build', places: 'build', countries: 'build', lines: 'build', modeline: 'build', pax: 'numbers', dailyriders: 'numbers', profit: 'numbers', balance: 'numbers', spot: 'contract', ridersoon: 'contract', busonly: 'challenge', allprofit: 'challenge', airline: 'challenge', starline: 'challenge', hub: 'build', fleet: 'numbers', stops: 'build', modemix: 'build', longstops: 'build', crossborder: 'build', modekm: 'build', namer: 'build', reachpop: 'numbers', reachjobs: 'numbers', busyline: 'numbers', waiting: 'challenge', quickbal: 'contract', quickprofit: 'contract', quickstops: 'contract', loop: 'build', modehub: 'build', continents: 'build', airhub: 'build', modefleet: 'numbers', moderiders: 'numbers', modecount: 'build', groundkm: 'build', netmodes: 'build', longflight: 'build', rescue: 'contract', quickplace: 'contract', landmark: 'build' }[key]; }
 
   /* Drop a goal you do not want, free. A different one takes its place. */
   function skip(state, id) {
@@ -744,6 +768,9 @@
   oneAch('net', 'black', '✅', 'All in the black', 'Every line makes money, with 20 lines or more', function (state, m) { return m.lines >= 20 && m.profitable === m.lines; });
   oneAch('net', 'stops40', '🛑', 'Stopping service', 'One line with 40 stops', function (state, m) { return m.maxStops >= 40; });
   oneAch('net', 'airhub', '🛫', 'Hub airport', 'One airport with 5 routes', function (state, m) { return m.airHub >= 5; });
+  oneAch('net', 'matchday', '🏟', 'Matchday', 'A stop within 400 m of a stadium', function (state) { return lmServed(state).some(function (l) { return l.kind === 'stadium'; }); });
+  oneAch('net', 'tourist10', '📸', 'Tourist trail', 'Stops near 10 landmarks', function (state) { return lmServed(state).length >= 10; });
+  oneAch('net', 'tourist50', '🗽', 'Grand tour', 'Stops near 50 landmarks', function (state) { return lmServed(state).length >= 50; });
   oneAch('fleet', 'full', '🚌', 'Full fleet', 'A line with 150 vehicles', function (state) { return achLine(state, function (L) { return L.vehicles >= S.BAL.maxVehicles; }); });
   oneAch('fleet', 'a380', '✈', 'Superjumbo', 'A plane line flying the A380', topTier('plane'));
   oneAch('fleet', 'bendy', '🪗', 'Double bendy', 'A bus line with double bendy buses', topTier('bus'));
