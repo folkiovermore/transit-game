@@ -85,6 +85,24 @@
       }
     };
   }
+  /* v75: events at real landmarks you serve (a stop on a working line within 400 m). */
+  function lmNear(state, kinds) {
+    var sMap = S.stationMap(state), pts = [], out = [];
+    working(state).forEach(function (L) { L.stations.forEach(function (id) { var q = sMap.get(id); if (q) pts.push(q); }); });
+    (state.landmarks || []).forEach(function (l) { if (kinds.indexOf(l.kind) < 0) return; for (var i = 0; i < pts.length; i++) if (distM(state, pts[i], l) <= 400) { out.push(l); return; } });
+    return out;
+  }
+  function lmEvent(kinds, title, text, r, mult, days, season) {
+    return {
+      good: true, season: season, landmark: true,
+      needs: function (st) { return lmNear(st, kinds).length > 0; },
+      build: function (st, e) {
+        var l = pick(st, lmNear(st, kinds));
+        e.spot = { x: l.x, y: l.y, r: r, mult: mult }; e.until = st.day + days - 1; e.lm = l.id;
+        e.title = title.replace('{name}', l.name); e.text = text;
+      }
+    };
+  }
   function globalEvent(good, title, text, days, fields, season, weight) {
     return {
       good: good, season: season, weight: weight,
@@ -178,6 +196,15 @@
       }
     },
     concert: spotEvent('Concert', 'A sold-out show: a big rush of riders for one day.', 1000, 3.5, 1),
+    cupfinal: lmEvent(['stadium'], 'Cup final at {name}', 'The biggest match of the year: fans from everywhere for one day.', 1500, 6, 1),
+    stadiumgig: lmEvent(['stadium'], 'Stadium concert at {name}', 'A world tour stops here: two sold-out nights.', 1400, 4.5, 2, 'Summer'),
+    exhibition: lmEvent(['museum'], 'Blockbuster exhibition at {name}', 'Queues around the block for a week.', 800, 2.5, 7),
+    parkrush: lmEvent(['themepark'], 'Summer rush at {name}', 'School holidays: the park is packed for 5 days.', 1500, 3, 5, 'Summer'),
+    zoobaby: lmEvent(['zoo'], 'New baby animal at {name}', 'Everyone wants to see it: busy for 5 days.', 1000, 2.5, 5, 'Spring'),
+    sales: lmEvent(['mall'], 'Big sales at {name}', 'Bargain hunters for 3 days.', 1000, 3, 3, 'Winter'),
+    lights: lmEvent(['attraction'], 'Light festival at {name}', 'Evening crowds for 3 days.', 1500, 3, 3, 'Winter'),
+    graduation: lmEvent(['university'], 'Graduation week at {name}', 'Families from far and wide for 4 days.', 1200, 2, 4, 'Summer'),
+    opendays: lmEvent(['university'], 'Open days at {name}', 'Future students visit for 2 days.', 1000, 1.8, 2, 'Autumn'),
     market: spotEvent('Market days', 'A busy market keeps the area full for 5 days.', 800, 2, 5),
     marathon: spotEvent('City marathon', 'Thousands of runners and spectators across a wide area for a day.', 2500, 2, 1),
     xmas: spotEvent('Christmas market', 'Winter crowds for 3 days.', 1500, 2.5, 3, 'Winter'),
@@ -205,6 +232,8 @@
       return d.good === wantGood && (!d.season || d.season === season) && running.indexOf(t) < 0 && d.needs(state, ctx);
     });
     if (!pool.length) return null;
+    var lmPool = pool.filter(function (t) { return CATALOGUE[t].landmark; });
+    if (!forceType && lmPool.length && rnd(state) < 0.5) pool = lmPool;   // v75: once you serve landmarks, half the good events happen at them
     var type = pick(state, pool), def = CATALOGUE[type];
     var e = { id: ev.nextId++, type: type, good: def.good, start: state.day };
     def.build(state, e, ctx);

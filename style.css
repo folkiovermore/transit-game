@@ -28,6 +28,10 @@ button { font-family: inherit; color: inherit; }
 .daybar { display: block; height: 4px; border-radius: 2px; background: #55595E; margin-top: 4px; overflow: hidden; }
 .daybar span { display: block; height: 4px; background: #E9E9E9; width: 0; }
 .speed { display: flex; gap: 2px; padding: 4px; margin-left: auto; }
+.searchbtn { appearance: none; border: 0; width: 52px; min-height: 52px; display: flex; align-items: center; justify-content: center; color: inherit; cursor: pointer; }
+.sresults { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.sres { padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,0.05); display: flex; flex-direction: column; gap: 6px; }
+.sres .btnrow { margin: 0; }
 .speed button { appearance: none; border: 0; width: 44px; height: 44px; border-radius: 10px; background: transparent; display: flex; align-items: center; justify-content: center; cursor: pointer; }
 .speed button[aria-pressed="true"] { background: #F2F2F2; color: #25272A; }
 .x8 { font-size: 14px; font-weight: 700; }

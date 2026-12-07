@@ -90,6 +90,8 @@
   };
 
   var COLORS = ['#FFCB0D', '#E8472B', '#2A64B0', '#3DAA5B', '#F28A1E', '#9B5DE5', '#00BBF9', '#F15BB5'];
+  // v77: more clearly different colours to choose from when a new line has to avoid the colours at its stops
+  var MORE_COLORS = ['#FF6F61', '#B5E61D', '#06D6A0', '#C77DFF', '#FFD166', '#EF476F', '#118AB2', '#8D6E63', '#B0B7C3', '#00A896', '#FF9F1C'];
 
   /* Optional extensions (events, seasons, goals) plug in here; see js/goals.js. */
   var HOOKS = {};
@@ -596,8 +598,9 @@
     }
   }
 
-  function endDay(state) {
+  function endDay(state, opts) {
     var events = [];
+    opts = opts || {};
     // the numbers were already worked out after the last change; do not repeat the heavy calculation unless something moved
     var stats = state.stats && state.stats._day === state.day && state.stats._nb === state.blocks.length && state.stats._nl === state.lines.length ? state.stats : computeNetwork(state);
     state.balance += stats.profit;
@@ -609,8 +612,10 @@
     if (state.balance < 0) state.negDays += 1; else state.negDays = 0;
     if (state.negDays >= BAL.bankruptDays) { state.over = true; events.push({ type: 'over' }); }
     grow(state);
-    state.stats = computeNetwork(state);
-    if (HOOKS.goals) events = events.concat(HOOKS.goals(state) || []);
+    if (!opts.later) {   // v75: with later, game.js works the new numbers out in the background and checks the goals when they are in
+      state.stats = computeNetwork(state);
+      if (HOOKS.goals) events = events.concat(HOOKS.goals(state) || []);
+    }
     MODE_ORDER.forEach(function (k) {
       if (!MODES[k].soon && !isUnlocked(state, k) && state.lifetimePax >= MODES[k].unlockPax) {
         state.unlocked = state.unlocked || {};
@@ -670,7 +675,7 @@
       if (used.indexOf(cand) < 0) color = cand;
     }
     state.lineCount = (state.lineCount || state.lines.length) + 1;
-    var line = { id: state.nextId++, n: state.lineCount, color: color, mode: mode, stations: [], flips: [], vehicles: 0 };
+    var line = { id: state.nextId++, n: state.lineCount, color: color, mode: mode, stations: [], flips: [], vehicles: 0, autoColor: true };
     state.lines.push(line);
     return { ok: true, id: line.id };
   }
@@ -708,7 +713,7 @@
       if (state.balance < cc) return { ok: false, msg: 'Need ' + fmtMoney(cc) + ' to close the loop' };
       state.balance -= cc;
       line.stations.push(line.stations[0]); line.flips.push(false); line.lastAdd = 'close';
-      return { ok: true, cost: cc, note: 'Loop closed', loop: true };
+      return { ok: true, cost: cc, note: 'Loop closed', loop: true, recolored: fixLineColor(state, line) };
     }
     if (line.stations.indexOf(stationId) >= 0) return { ok: false, msg: 'Already on this line' };
     var front = !!atStart && line.stations.length >= 2;
@@ -731,11 +736,29 @@
       state.balance -= buy * vehPrice(line);
       note = buy ? 'Bought ' + buy + ' vehicles' : 'No money left for vehicles';
     }
-    return { ok: true, cost: res.cost, note: note };
+    return { ok: true, cost: res.cost, note: note, recolored: fixLineColor(state, line) };
   }
 
   /* Adds a stop in the middle of a line, at position `index` (1 .. number of stops - 1), between the stops now at index-1 and index.
      Costs the platform plus any extra track the longer route needs. */
+  /* v77: a line whose colour the game picked (autoColor) changes colour when it shares a stop with a line of the same colour.
+     It takes the first colour not used by any line at any of its stops, preferring one not used anywhere yet. Colours you pick yourself never change. */
+  function fixLineColor(state, line) {
+    if (!line || !line.autoColor || line.stations.length < 1) return false;
+    var mine = {}; line.stations.forEach(function (id) { mine[id] = 1; });
+    var near = {};
+    state.lines.forEach(function (o) { if (o !== line && o.stations.some(function (id) { return mine[id]; })) near[o.color] = 1; });
+    if (!near[line.color]) return false;
+    var all = {}; state.lines.forEach(function (o) { if (o !== line) all[o.color] = 1; });
+    var pool = COLORS.concat(MORE_COLORS), pick = null;
+    pool.forEach(function (c) { if (!pick && !near[c] && !all[c]) pick = c; });
+    pool.forEach(function (c) { if (!pick && !near[c]) pick = c; });
+    for (var hi = 0; !pick && hi < 400; hi++) { var cand = hslHex((hi * 137.508 + 20) % 360, 0.68, 0.56); if (!near[cand] && !all[cand]) pick = cand; }
+    if (!pick || pick === line.color) return false;
+    line.color = pick;
+    return true;
+  }
+
   function insertStopInLine(state, lineId, stationId, index) {
     var line = lineById(state, lineId);
     if (!line) return { ok: false, msg: 'No line selected' };
@@ -755,7 +778,7 @@
     state.balance -= cost;
     line.stations.splice(index, 0, stationId);
     line.flips.splice(index - 1, 1, false, false);
-    return { ok: true, cost: cost };
+    return { ok: true, cost: cost, recolored: fixLineColor(state, line) };
   }
 
   /* Removes the stop that was added most recently (from whichever end it was added). */
@@ -887,7 +910,7 @@
     undoLastStop: undoLastStop, insertStopInLine: insertStopInLine, removeStopFromLine: removeStopFromLine, setVehicles: setVehicles, setVehicleCount: setVehicleCount, deleteLine: deleteLine, reverseLine: reverseLine,
     toggleFlip: toggleFlip, lineById: lineById, stationMap: stationMap, edgeLenPx: edgeLenPx, edgeLenFor: edgeLenFor,
     TIERS: TIERS, tierOf: tierOf, baseTier: baseTier, vehCap: vehCap, vehPrice: vehPrice, vehDay: vehDay, setTier: setTier, tierSwitchCost: tierSwitchCost,
-    isLoop: isLoop, stopCount: stopCount, openLoop: openLoop, walkLinks: walkLinks,
+    fixLineColor: fixLineColor, isLoop: isLoop, stopCount: stopCount, openLoop: openLoop, walkLinks: walkLinks,
     lineLenPx: lineLenPx, roundTripHours: roundTripHours, peakCapacity: peakCapacity, stopCost: stopCost,
     fmtMoney: fmtMoney, reachList: reachList, setHooks: function (h) { HOOKS = h || {}; }, getFx: getFx
   };

@@ -556,6 +556,7 @@
     ui.hint = false;
     if (created) { queueName(sid); queueReal(sid, L.mode); }
     toast(res.loop ? 'Loop closed, ' + fmt(res.cost) : 'Stop added, ' + fmt(res.cost + (created ? BAL.stationCost : 0)) + (res.note ? '. ' + res.note : ''));
+    if (res.recolored) { var Lc = S.lineById(state, L.id); setTimeout(function () { toast('Another line at this stop had the same colour, so this line is now ' + (COLOR_NAMES[Lc.color] ? COLOR_NAMES[Lc.color].toLowerCase() : 'a new colour') + '. Change it with Colour.', 4200); }, 1600); }
     afterChange();
   }
 
@@ -576,7 +577,7 @@
   function setLineColor(c) {
     var L = state && S.lineById(state, ui.selLine);
     if (!L || !/^#[0-9a-fA-F]{6}$/.test(c)) return;
-    L.color = c.toUpperCase(); ui.pickingColor = false;
+    L.color = c.toUpperCase(); L.autoColor = false; ui.pickingColor = false;   // your own choice is never changed automatically
     renderSheet(); renderBanner(); updateHud(); scheduleSave();
   }
 
@@ -823,11 +824,68 @@
     if (ui.sheet === 'station') renderSheet();
   }
 
+  /* ---------- v75: the daily calculation in a background worker ---------- */
+  // The heavy calculation (computeNetwork) runs in js/worker.js so the map never freezes. The screen keeps the last numbers
+  // until the new ones arrive (well under a second on a PC). If workers are not available (the test build in Claude, an old
+  // browser) or the worker fails or takes over 25 s, it falls back to calculating here as before.
+  var calc = { w: null, ok: false, busy: false, again: false, seq: 0, cbs: [], forState: null, timer: 0, lastMs: 0 };
+  function initCalc() {
+    if (calc.w || typeof Worker === 'undefined' || location.protocol === 'file:') return;
+    try {
+      calc.w = new Worker('js/worker.js');
+      calc.w.onmessage = onCalc;
+      calc.w.onerror = function (e) { if (e && e.preventDefault) e.preventDefault(); calcFallback(); };
+      calc.ok = true;
+    } catch (e) { calc.w = null; calc.ok = false; }
+  }
+  var CALC_SKIP = { blocks: 1, history: 1, goals: 1, landmarks: 1, lmDone: 1, chunks: 1, parts: 1, ach: 1, stats: 1 };
+  function sendCalc() {
+    var st = state, n = st.blocks.length, a = new Float64Array(n * 4), slim = {};
+    for (var i = 0; i < n; i++) { var b = st.blocks[i]; a[i * 4] = b.x; a[i * 4 + 1] = b.y; a[i * 4 + 2] = b.pop; a[i * 4 + 3] = b.jobs; }
+    Object.keys(st).forEach(function (k) { if (!CALC_SKIP[k]) slim[k] = st[k]; });
+    calc.busy = true; calc.forState = st; calc.seq++;
+    clearTimeout(calc.timer);
+    calc.timer = setTimeout(function () { if (calc.busy) calcFallback(); }, 25000);
+    try { calc.w.postMessage({ seq: calc.seq, state: slim, blocks: a }, [a.buffer]); }
+    catch (e) { calcFallback(); }
+  }
+  function calcFallback() {   // the worker is not usable: from now on calculate here
+    clearTimeout(calc.timer);
+    try { if (calc.w) calc.w.terminate(); } catch (e) { /* ignore */ }
+    calc.w = null; calc.ok = false; calc.busy = false; calc.again = false;
+    if (state) { state.stats = S.computeNetwork(state); calcDone(); }
+  }
+  function onCalc(ev) {
+    var d = ev.data;
+    if (d.seq !== calc.seq) return;
+    clearTimeout(calc.timer); calc.busy = false;
+    if (calc.forState !== state) { calc.cbs = []; return; }
+    if (d.error) { calcFallback(); return; }
+    calc.lastMs = d.ms;
+    if (calc.again) { calc.again = false; sendCalc(); return; }   // something changed while it was working: do it again with the latest network
+    state.stats = d.stats;
+    calcDone();
+  }
+  function calcDone() {
+    var cbs = calc.cbs; calc.cbs = [];
+    cbs.forEach(function (f) { try { f(); } catch (e) { console.error(e); } });
+    updateHud();
+    var ae = document.activeElement;
+    if (ui.sheet !== 'none' && !(ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName))) renderSheet();
+  }
+  /* Asks for fresh numbers; then() runs once they are in. */
+  function requestStats(then) {
+    if (then) calc.cbs.push(then);
+    if (!state) return;
+    if (!calc.ok) { state.stats = S.computeNetwork(state); calcDone(); return; }
+    if (calc.busy) { calc.again = true; return; }
+    sendCalc();
+  }
+
   /* ---------- state changes ---------- */
   function afterChange() {
     relayout();
-    state.stats = S.computeNetwork(state);
-    if (window.TGGoals) handleEvents(TGGoals.check(state));
+    requestStats(function () { if (window.TGGoals) handleEvents(TGGoals.check(state)); });
     updateHud(); renderSheet(); renderBanner(); scheduleSave();
   }
   function handleEvents(events) {
@@ -845,10 +903,12 @@
   }
 
   function dayEnd() {
-    var events = S.endDay(state);
+    var events = S.endDay(state, { later: calc.ok });
     handleEvents(events);
     if (state.balance < 0 && !state.over) toast('You are in debt. ' + (BAL.bankruptDays - state.negDays) + ' more day(s) and you go bankrupt', 4200);
-    updateHud(); renderSheet(); save();
+    if (calc.ok) requestStats(function () { if (window.TGGoals) handleEvents(TGGoals.check(state)); save(); });   // the new day's numbers come from the worker, then the goals are checked
+    else save();
+    updateHud(); renderSheet();
   }
 
   /* ---------- HUD, dock, banner, toast ---------- */
@@ -916,7 +976,8 @@
     if (ui.renaming && ui.sheet === 'line' && document.activeElement && document.activeElement.id === 'lineNameInput') return;
     if (ui.sheet === 'line' && document.activeElement && (document.activeElement.id === 'vehInput' || document.activeElement.id === 'lineColorInput')) return;
     if (ui.renamingStation && ui.sheet === 'station' && document.activeElement && document.activeElement.id === 'stationNameInput') return;
-    if (!state || ui.sheet === 'none' || ui.editing) { el.className = 'sheet hidden'; el.innerHTML = ''; return; }
+    if (ui.sheet === 'search' && document.activeElement && document.activeElement.id === 'searchInput') return;
+    if (!state || ui.sheet === 'none' || (ui.editing && ui.sheet !== 'search')) { el.className = 'sheet hidden'; el.innerHTML = ''; return; }
     el.className = 'sheet';
     var html = '';
     if (ui.sheet === 'lines') html = sheetLines();
@@ -926,7 +987,70 @@
     else if (ui.sheet === 'save') html = sheetSave();
     else if (ui.sheet === 'stats') html = sheetStats();
     else if (ui.sheet === 'goals') html = sheetGoals();
+    else if (ui.sheet === 'search') html = sheetSearch();
     el.innerHTML = html;
+    if (ui.sheet === 'search' && ui.search && ui.search.focus) { ui.search.focus = false; var si0 = $('searchInput'); if (si0) { si0.focus(); si0.select(); } }
+  }
+
+  /* ---------- v76: find a place on the map ---------- */
+  function openSearch() {
+    if (!state) return;
+    if (ui.sheet !== 'search') ui.prevSheet = ui.sheet;
+    ui.search = ui.search || { q: '', results: null, busy: false, msg: '' };
+    ui.search.focus = true;
+    ui.sheet = 'search'; renderSheet(); renderDock();
+  }
+  function closeSearch() { ui.sheet = ui.editing ? 'none' : (ui.prevSheet && ui.prevSheet !== 'search' ? ui.prevSheet : 'none'); renderSheet(); renderDock(); }
+  function runSearch(q) {
+    q = (q || '').trim(); if (!q) return;
+    var S0 = ui.search; S0.q = q; S0.busy = true; S0.msg = ''; S0.results = null; renderSheetForce();
+    var b = map.getBounds(), vb = [b.getWest(), b.getNorth(), b.getEast(), b.getSouth()].map(function (v) { return v.toFixed(4); }).join(',');
+    fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&addressdetails=1&viewbox=' + vb + '&q=' + encodeURIComponent(q))
+      .then(function (r) { if (!r.ok) throw new Error('status ' + r.status); return r.json(); })
+      .then(function (list) { S0.results = list || []; if (!S0.results.length) S0.msg = 'Nothing found for "' + q + '". Try adding the town or country.'; })
+      .catch(function (e) { S0.msg = 'Search did not answer (' + ((e && e.message) || 'no connection') + '). Try again in a moment.'; })
+      .then(function () { S0.busy = false; renderSheetForce(); });
+  }
+  function renderSheetForce() { var ae = document.activeElement; if (ae && ae.id === 'searchInput') ae.blur(); renderSheet(); }
+  function placeLabel(r) {
+    var a = r.address || {}, where = a.city || a.town || a.village || a.suburb || a.county || a.state || '', ctry = a.country || '';
+    var kind = String(r.type || r.category || '').replace(/_/g, ' ');
+    return { title: r.name || (r.display_name || '').split(',')[0], sub: [kind, where, ctry].filter(function (x, i, arr) { return x && arr.indexOf(x) === i; }).join(' · ') };
+  }
+  function sheetSearch() {
+    var S0 = ui.search || { q: '' }, L0 = ui.editing ? S.lineById(state, ui.editing) : null;
+    var h = head('Find a place', L0 ? 'Adding stops to ' + esc(lineName(L0)) + ': pick a result to add it as a stop' : 'Search for a station, street, landmark or town');
+    h += '<div class="renamerow"><input id="searchInput" type="search" placeholder="For example Coimbra-B or Croke Park" value="' + esc(S0.q || '') + '" autocomplete="off" enterkeyhint="search">' +
+      '<button type="button" class="btn primary" data-act="dosearch">Search</button></div>';
+    if (S0.busy) h += '<p class="muted small">Searching…</p>';
+    if (S0.msg) h += '<p class="muted small">' + esc(S0.msg) + '</p>';
+    if (S0.results && S0.results.length) {
+      h += '<div class="sresults">';
+      S0.results.forEach(function (r, i) {
+        var lb = placeLabel(r);
+        h += '<div class="sres"><span><b>' + esc(lb.title) + '</b><br><span class="muted small">' + esc(lb.sub) + '</span></span><div class="btnrow">' +
+          '<button type="button" class="btn small" data-act="sgo" data-id="' + i + '">Show on map</button>' +
+          (L0 ? '<button type="button" class="btn small primary" data-act="sadd" data-id="' + i + '">Add as stop</button>' : '') + '</div></div>';
+      });
+      h += '</div><p class="muted small">Search by OpenStreetMap Nominatim.</p>';
+    }
+    return h;
+  }
+  function searchGo(r, zoomTo) {
+    map.setView([+r.lat, +r.lon], Math.max(map.getZoom(), zoomTo || 15), { animate: true });
+  }
+  function searchAdd(r) {
+    var L0 = S.lineById(state, ui.editing); if (!L0) return;
+    var g = projFn(+r.lat, +r.lon), sm = S.stationMap(state), hit = null, best = Infinity;
+    state.stations.forEach(function (s0) { var d = Math.hypot(s0.x - g.x, s0.y - g.y) * S.mScale(state, g.y); if (d < 60 && d < best) { best = d; hit = s0; } });
+    var n0 = state.stations.length, lb = placeLabel(r);
+    searchGo(r, 14);
+    editTap(g, hit);
+    if (state.stations.length > n0) {   // a new stop was made: name it after the place found (a real-stop lookup may still refine it)
+      var ns = state.stations[state.stations.length - 1];
+      if (/station|halt|stop|platform|terminal|aerodrome|airport/i.test((r.type || '') + ' ' + (r.category || '') + ' ' + (r.class || ''))) { ns.name = lb.title.slice(0, 28); ns.named = true; ns.real = true; }
+    }
+    ui.sheet = 'none'; renderSheet();
   }
 
   function head(title, sub, back) {
@@ -984,7 +1108,6 @@
     });
     state.rb = 1; state.rbg = 1;
     if (!state.gv) { state.gv = 2; state.legacy = 1; }   // done before any day has passed since the update: do not freeze everything on the next day
-    state.stats = S.computeNetwork(state);
     afterChange(); renderSheet();
     toast('Scaled back ' + plan.areas + ' areas');
   }
@@ -1446,7 +1569,11 @@
         else ui.view[key] = !ui.view[key];
         saveView(); renderSheet(); renderDock(); break;
       }
-      case 'close': ui.renaming = false; ui.renamingStation = false; ui.sheet = 'none'; ui.selLine = null; ui.selStation = null; ui.pendingStation = null; renderSheet(); renderDock(); break;
+      case 'dosearch': { var sq = $('searchInput'); runSearch(sq ? sq.value : ''); break; }
+      case 'sgo': { var r1 = ui.search && ui.search.results && ui.search.results[+t.getAttribute('data-id')]; if (r1) { searchGo(r1); ui.sheet = ui.editing ? 'none' : 'none'; renderSheet(); renderDock(); } break; }
+      case 'sadd': { var r2 = ui.search && ui.search.results && ui.search.results[+t.getAttribute('data-id')]; if (r2) searchAdd(r2); break; }
+      case 'close': if (ui.sheet === 'search') { closeSearch(); break; }
+        ui.renaming = false; ui.renamingStation = false; ui.sheet = 'none'; ui.selLine = null; ui.selStation = null; ui.pendingStation = null; renderSheet(); renderDock(); break;
       case 'lines': ui.sheet = 'lines'; ui.selStation = null; ui.pendingStation = null; renderSheet(); renderDock(); break;
       case 'selline': selectLine(id); break;
       case 'rmfromline':
@@ -1607,7 +1734,9 @@
     ui.lastS = 0;
     $('start').className = 'overlay hidden';
     $('over').className = 'overlay hidden';
-    relayout(); state.stats = S.computeNetwork(state);
+    relayout(); initCalc();
+    if (state.stats && state.stats.lines && calc.ok) requestStats();   // a loaded game shows its saved numbers at once and the worker refreshes them
+    else state.stats = S.computeNetwork(state);
     if (window.TGGoals) { TGGoals.ensure(state); var evs0 = TGGoals.check(state); setTimeout(function () { handleEvents(evs0.filter(function (e) { return e.type === 'ach' || e.type === 'achBulk'; })); }, 1500); }
     updateHud(); renderDock(); renderSheet(); renderBanner();
     state.stations.forEach(function (x) { if (x.named && !x.custom && /^[A-Za-z]?\d{1,4}[A-Za-z]?$/.test(String(x.name).trim())) { x.named = false; x.name = 'Stop ' + x.id; } });
@@ -1693,7 +1822,15 @@
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl ? ctl.signal : undefined
         }).then(function (r) {
           if (!r.ok) throw new Error(r.status === 429 ? 'server busy' : r.status === 504 || r.status === 408 ? 'too heavy for the server' : 'server error ' + r.status);
-          return r.json();
+          // v78: some servers answer with an XML or HTML page instead of JSON (busy, rate limit, time-out). Read it and say what it means.
+          return r.text().then(function (txt) {
+            try { return JSON.parse(txt); } catch (e) {
+              var t = txt.slice(0, 4000);
+              if (/rate_limited|too many requests|slot|dispatcher|please check \/api\/status/i.test(t)) throw new Error('server busy');
+              if (/timed out|timeout|out of memory|runtime error/i.test(t)) throw new Error('too heavy for the server');
+              throw new Error('server sent an error page instead of map data');
+            }
+          });
         }).then(function (json) {
           if (json && json.remark && /error|timed out|out of memory/i.test(json.remark)) throw new Error('too heavy for the server');
           if (finished) return;
@@ -1747,7 +1884,7 @@
         .catch(function (e) {
           if (e && e.message === 'skipped') throw e;
           var why = e && e.message || '';
-          if (/failed to fetch|networkerror|no connection|server busy|load failed/i.test(why)) { noteServerResult(false, why); tr.err = why; tr.errAt = Date.now(); throw e; }   // a network problem is not a sign the square is too heavy: do not cut it up
+          if (/failed to fetch|networkerror|no connection|server busy|load failed|error page/i.test(why)) { noteServerResult(false, why); tr.err = why; tr.errAt = Date.now(); throw e; }   // a network problem is not a sign the square is too heavy: do not cut it up
           lastLoadError = why; denseBoxes[id] = true; tr.err = why + ' (cutting the square into 4 smaller ones)'; tr.errAt = Date.now(); if (depth >= 3) throw e; return pieces();
         });
     return run.then(function (els) { if (depth) pieceCache.set(id, els); return els; });
@@ -1909,7 +2046,7 @@
     var k0 = keys[0], addedAny = 0;
     if (!st.parts) st.parts = {};
     var doneParts = {}; for (var qi0 = 0; qi0 < 4; qi0++) if (st.parts[k0 + '#' + qi0]) doneParts[qi0] = true;
-    function finishStats() { if (addedAny && st === state) { addedAny = 0; st.stats = S.computeNetwork(st); updateHud(); scheduleSave(); } }
+    function finishStats() { if (addedAny && st === state) { addedAny = 0; requestStats(); scheduleSave(); } }
     return fetchChunkElements(k0, {
       doneParts: doneParts,
       onPiece: function (qi, els, box) {
@@ -1959,7 +2096,7 @@
         });
         st.chunks[k] = 1;
       });
-      st.stats = S.computeNetwork(st); updateHud(); scheduleSave();
+      requestStats(); scheduleSave();
       toast('Loaded homes and jobs for the wider area.');
     }).catch(function () {
       toast('Could not load the wider area yet. Will retry next time you open the game.', 5000);
@@ -2045,7 +2182,7 @@
     var dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
     if (state && !state.over && ui.speed > 0 && $('start').className.indexOf('hidden') >= 0) {
       ui.dayProg += dt * ui.speed / DAY_SEC;
-      if (ui.dayProg >= 1) { ui.dayProg = 0; dayEnd(); }
+      if (ui.dayProg >= 1) { if (calc.busy) ui.dayProg = 0.999; else { ui.dayProg = 0; dayEnd(); } }   // wait for the background calculation before the day closes
       $('dayBar').style.width = Math.round(ui.dayProg * 100) + '%';
       saveAcc += dt; if (saveAcc > 20) { saveAcc = 0; save(); }
     }
@@ -2147,6 +2284,8 @@
     $('tileKey').addEventListener('change', applyKey);
     $('tileKey').addEventListener('input', function () { clearTimeout(keyTimer); keyTimer = setTimeout(applyKey, 700); });
     $('legendClose').addEventListener('click', function () { ui.legendHidden = true; updateLegend(); });
+    $('searchBtn').addEventListener('click', function () { if (ui.sheet === 'search') closeSearch(); else openSearch(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Enter' && e.target && e.target.id === 'searchInput') { e.preventDefault(); runSearch(e.target.value); } });
     $('startBtn').addEventListener('click', startFromSearch);
     $('importBtn').addEventListener('click', function () { $('importFile').click(); });
     $('importFile').addEventListener('change', function () { importSave(this.files[0]); this.value = ''; });
@@ -2175,5 +2314,5 @@
     });
     ctx = old;
   }
-  window.TG = { shapeSheet: shapeSheet, get state() { return state; }, ui: ui, get gfx() { return gfx; }, get map() { return map; }, get V() { return V; } };
+  window.TG = { shapeSheet: shapeSheet, get state() { return state; }, ui: ui, get gfx() { return gfx; }, get map() { return map; }, get V() { return V; }, afterChange: function () { afterChange(); }, get calc() { return calc; } };
 })();
