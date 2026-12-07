@@ -1824,13 +1824,13 @@
         if (ctl) ctls.push(ctl);
         var t = setTimeout(function () { if (ctl) try { ctl.abort(); } catch (e) { /* ignore */ } }, timeoutMs);
         timers.push(t);
-        var surl = SRV[(startAt + i) % SRV.length].url, host = surl.replace(/^https:\/\//, '').split('/')[0];
+        var surl = SRV[(startAt + i) % SRV.length].url, host = surl.replace(/^https:\/\//, '').replace(/\/interpreter$/, '').replace(/\/api$/, '');   // v80: keep the path so the continent servers can be told apart
         note('ask', host);
         fetch(surl, {
           method: 'POST', body: 'data=' + encodeURIComponent(query),
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl ? ctl.signal : undefined
         }).then(function (r) {
-          if (!r.ok) throw new Error(r.status === 429 ? 'server busy' : r.status === 504 || r.status === 408 ? 'too heavy for the server' : 'server error ' + r.status);
+          if (!r.ok) throw new Error(r.status === 429 ? 'server busy' : r.status === 504 || r.status === 408 ? 'too heavy for the server (gateway time-out ' + r.status + ')' : 'server error ' + r.status);
           // v78: some servers answer with an XML or HTML page instead of JSON (busy, rate limit, time-out). Read it and say what it means.
           return r.text().then(function (txt) {
             try { return JSON.parse(txt); } catch (e) {
@@ -1889,7 +1889,7 @@
     }
     // every chunk is requested as four smaller squares (about 3.6 km), and a square that still fails is cut into four again, down to about 1 km (three levels)
     var run = (depth === 0 || startSplit) && depth < 3 ? pieces() :
-      waitCool().then(function () { tr.reqAt = Date.now(); tr.host = ''; return fetchOverpass(TGOsm.buildQuery(b, REQ_SERVER_S), REQ_CLIENT_MS, function (kind, txt) { if (kind === 'ask') { tr.host = txt; tr.tries = (tr.tries || 0) + 1; } else { tr.err = txt; tr.errAt = Date.now(); } }, b); }).then(function (json) { noteServerResult(true); return json.elements || []; })
+      waitCool().then(function () { tr.reqAt = Date.now(); tr.host = ''; return fetchOverpass(TGOsm.buildQuery(b, REQ_SERVER_S), REQ_CLIENT_MS, function (kind, txt) { if (kind === 'ask') { tr.host = txt; tr.tries = (tr.tries || 0) + 1; } else { tr.err = txt; tr.errAt = Date.now(); var ci = txt.indexOf(': '); if (ci > 0) { (tr.srv || (tr.srv = {}))[txt.slice(0, ci)] = txt.slice(ci + 2); } } }, b); }).then(function (json) { noteServerResult(true); return json.elements || []; })
         .catch(function (e) {
           if (e && e.message === 'skipped') throw e;
           var why = e && e.message || '';
@@ -1898,11 +1898,12 @@
         });
     return run.then(function (els) { if (depth) pieceCache.set(id, els); return els; });
   }
-  var jobs = {};   // live progress of the area being loaded: pieces done, what is being asked, last error (shown in the Map data card)
+  var jobs = {}, lastJob = {};   // live progress of the area being loaded: pieces done, what is being asked, last error (shown in the Map data card)
   function fetchChunkElements(key, hooks) {
-    var tr = jobs[key] = { t0: Date.now(), stack: [], done: 0, tries: 0, host: '', err: '', errAt: 0, reqAt: 0 };
+    var old = lastJob[key] || {};
+    var tr = jobs[key] = { t0: Date.now(), stack: [], done: 0, tries: 0, host: '', err: old.err || '', errAt: old.errAt || 0, reqAt: 0, srv: old.srv };   // v80: keep what each server said last time
     if (hooks) { tr.doneParts = hooks.doneParts; tr.onPiece = hooks.onPiece; }
-    return fetchBox(TGOsm.chunkBox(key), 0, false, tr).then(function (r) { delete jobs[key]; return r; }, function (e) { delete jobs[key]; throw e; });
+    return fetchBox(TGOsm.chunkBox(key), 0, false, tr).then(function (r) { delete jobs[key]; delete lastJob[key]; return r; }, function (e) { lastJob[key] = { err: tr.err, errAt: tr.errAt, srv: tr.srv }; delete jobs[key]; throw e; });
   }
   function jobText(k) {
     var tr = jobs[k]; if (!tr) return 'starting…';
@@ -1912,6 +1913,7 @@
     else if (tr.reqAt) out += '<br>Asking ' + esc(tr.host || '…') + ' for ' + sec(tr.reqAt) + ' s (attempt ' + (tr.tries || 1) + ')';
     if (!tr.err && lastLoadError) out += '<br>Last problem: ' + esc(lastLoadError);
     if (tr.err) out += '<br>Last problem ' + sec(tr.errAt) + ' s ago: ' + esc(tr.err);
+    if (tr.srv) out += '<br><span class="small">Each server: ' + Object.keys(tr.srv).map(function (h) { return esc(h) + ' – ' + esc(tr.srv[h]); }).join('; ') + '</span>';
     return out;
   }
   setInterval(function () {
@@ -2323,5 +2325,5 @@
     });
     ctx = old;
   }
-  window.TG = { shapeSheet: shapeSheet, get state() { return state; }, ui: ui, get gfx() { return gfx; }, get map() { return map; }, get V() { return V; }, afterChange: function () { afterChange(); }, get calc() { return calc; } };
+  window.TG = { shapeSheet: shapeSheet, get state() { return state; }, ui: ui, get gfx() { return gfx; }, get map() { return map; }, get V() { return V; }, afterChange: function () { afterChange(); }, get calc() { return calc; }, get jobs() { return jobs; } };
 })();
