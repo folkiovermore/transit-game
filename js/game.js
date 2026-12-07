@@ -1762,7 +1762,16 @@
       { s: 20, n: 40, w: 100, e: 142 },         // eastern Asia
       { s: -8, n: 20, w: 96, e: 125 }           // south-east Asia
     ] },
-    { url: 'https://ovp.dresel.systems/api-na/interpreter', boxes: [{ s: 19, n: 50, w: -125, e: -88 }] }   // Mexico and the USA
+    { url: 'https://ovp.dresel.systems/api-na/interpreter', boxes: [{ s: 19, n: 50, w: -125, e: -88 }] },   // Mexico and the USA
+    // v79: Africa, South America and Oceania. Again cautious rectangles that stay clear of other continents (Spain, Sinai, Yemen, Panama, New Guinea).
+    { url: 'https://ovp.dresel.systems/api-af/interpreter', boxes: [
+      { s: 20, n: 35.6, w: -17.5, e: 11 },      // Morocco, Algeria, Tunisia
+      { s: 21.5, n: 31.7, w: 24.7, e: 33.5 },   // Egypt west of Sinai
+      { s: 11, n: 20, w: -18, e: 37.5 },        // the Sahel and West Africa
+      { s: -35, n: 11, w: -18, e: 52 }          // the rest of Africa south of the Horn
+    ] },
+    { url: 'https://ovp.dresel.systems/api-sa/interpreter', boxes: [{ s: -56, n: 7, w: -82, e: -34 }, { s: 7, n: 12.5, w: -76.5, e: -59 }] },
+    { url: 'https://ovp.dresel.systems/api-oc/interpreter', boxes: [{ s: -44, n: -11, w: 112, e: 154 }, { s: -48, n: -34, w: 166, e: 179 }] }
   ];
   function serversFor(b) {
     if (!b) return OVERPASS.filter(function (x) { return !x.boxes; });
