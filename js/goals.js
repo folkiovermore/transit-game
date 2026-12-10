@@ -683,9 +683,17 @@
     // v106: national capitals joined in one ground network
     capitals: function (state, m, base) {
       if (!CAP_PTS.length) return null;
-      var cj = capitalsJoined(state); if (cj.served < 2) return null;
+      var cj = capitalsJoined(state, false); if (cj.served < 2) return null;
       var T = Math.max(2, cj.best + 1);
       return { kind: 'build', title: 'Capital collector: ' + T + ' capitals on the ground', desc: 'Have ' + T + ' national capitals joined in one network without flights (trains, coaches, buses, ferries; changes fine). A capital counts with a ground stop within ' + (CAPITAL_M / 1000) + ' km of its centre. Joined now: ' + (cj.bestNames.length ? cj.bestNames.join(' + ') : 'none') + '.', target: T, reward: round5k(base * 3.5) };
+    },
+    // v108: the same by air: flights count, so the target is 2 more than you have
+    capitalsair: function (state, m, base) {
+      if (!CAP_PTS.length || !m.modes.plane) return null;
+      var cj = capitalsJoined(state, true); if (cj.served < 2) return null;
+      var T = Math.max(3, cj.best + 2);
+      if (T > cj.served + 6) return null;
+      return { kind: 'build', title: 'Capitals by air: ' + T + ' capitals in one network', desc: 'Have ' + T + ' national capitals joined in one network, flights included (changes fine). A capital counts with a stop within ' + (CAPITAL_M / 1000) + ' km of its centre, or an airport within ' + (CAPITAL_AIR_M / 1000) + ' km. Joined now (' + cj.best + '): ' + (cj.bestNames.length ? cj.bestNames.join(', ') : 'none') + '.', target: T, reward: round5k(base * 3) };
     }
   };
   function num(v) { return Math.round(v).toLocaleString('en-GB'); }
@@ -711,7 +719,8 @@
       case 'landmarks': f = m.lmServed / g.target; text = m.lmServed + ' of ' + g.target + ' landmarks'; break;
       case 'lean': f = Math.min(1, m.minLoad / g.target); text = 'Emptiest line: ' + Math.round(m.minLoad * 100) + '% full (goal 25%)'; break;
       case 'corridor': { var cl = corridorLegs(state, g.towns); f = cl / g.target; text = cl + ' of ' + g.target + ' legs joined' + (cl < g.target ? ' · next: ' + g.towns[firstOpenLeg(state, g.towns)].n + ' → ' + g.towns[firstOpenLeg(state, g.towns) + 1].n : ''); break; }
-      case 'capitals': { var cj2 = capitalsJoined(state); f = cj2.best / g.target; text = cj2.best + ' of ' + g.target + (cj2.bestNames.length ? ' (' + cj2.bestNames.join(', ') + ')' : ''); break; }
+      case 'capitalsair': { var cj3 = capitalsJoined(state, true); f = cj3.best / g.target; text = cj3.best + ' of ' + g.target + (cj3.bestNames.length ? ' (' + cj3.bestNames.join(', ') + ')' : ''); break; }
+      case 'capitals': { var cj2 = capitalsJoined(state, false); f = cj2.best / g.target; text = cj2.best + ' of ' + g.target + (cj2.bestNames.length ? ' (' + cj2.bestNames.join(', ') + ')' : ''); break; }
       case 'landmark':
       case 'spot': {
         var sMap = S.stationMap(state), hit = false;
@@ -814,10 +823,10 @@
     return added;
   }
   /* v104: goals that send you somewhere on the map come up 3x as often, number goals (save, earn, carry X) a third as often */
-  var PLACE_GOALS = { corridor: 1, capitals: 1, spot: 1, landmark: 1, landmarks: 1, quickplace: 1, places: 1, countries: 1, crossborder: 1, continents: 1, longflight: 1 };
+  var PLACE_GOALS = { corridor: 1, capitals: 1, capitalsair: 1, spot: 1, landmark: 1, landmarks: 1, quickplace: 1, places: 1, countries: 1, crossborder: 1, continents: 1, longflight: 1 };
   function goalWeight(k) { return PLACE_GOALS[k] ? 3 : kindOf(k) === 'numbers' ? 0.33 : 1; }
   function remember(G, key) { if (!G.recent) G.recent = []; G.recent.unshift(key); if (G.recent.length > 12) G.recent.length = 12; }
-  function kindOf(key) { return { linelen: 'build', places: 'build', countries: 'build', lines: 'build', modeline: 'build', pax: 'numbers', dailyriders: 'numbers', profit: 'numbers', balance: 'numbers', spot: 'contract', ridersoon: 'contract', busonly: 'challenge', allprofit: 'challenge', airline: 'challenge', starline: 'challenge', hub: 'build', fleet: 'numbers', stops: 'build', modemix: 'build', longstops: 'build', crossborder: 'build', modekm: 'build', namer: 'build', reachpop: 'numbers', reachjobs: 'numbers', busyline: 'numbers', waiting: 'challenge', quickbal: 'contract', quickprofit: 'contract', quickstops: 'contract', loop: 'build', modehub: 'build', continents: 'build', airhub: 'build', modefleet: 'numbers', moderiders: 'numbers', modecount: 'build', groundkm: 'build', netmodes: 'build', longflight: 'build', rescue: 'contract', quickplace: 'contract', landmark: 'build', realnames: 'build', walklinks: 'build', upgrade: 'build', landmarks: 'build', lean: 'challenge', corridor: 'build', capitals: 'build' }[key]; }
+  function kindOf(key) { return { linelen: 'build', places: 'build', countries: 'build', lines: 'build', modeline: 'build', pax: 'numbers', dailyriders: 'numbers', profit: 'numbers', balance: 'numbers', spot: 'contract', ridersoon: 'contract', busonly: 'challenge', allprofit: 'challenge', airline: 'challenge', starline: 'challenge', hub: 'build', fleet: 'numbers', stops: 'build', modemix: 'build', longstops: 'build', crossborder: 'build', modekm: 'build', namer: 'build', reachpop: 'numbers', reachjobs: 'numbers', busyline: 'numbers', waiting: 'challenge', quickbal: 'contract', quickprofit: 'contract', quickstops: 'contract', loop: 'build', modehub: 'build', continents: 'build', airhub: 'build', modefleet: 'numbers', moderiders: 'numbers', modecount: 'build', groundkm: 'build', netmodes: 'build', longflight: 'build', rescue: 'contract', quickplace: 'contract', landmark: 'build', realnames: 'build', walklinks: 'build', upgrade: 'build', landmarks: 'build', lean: 'challenge', corridor: 'build', capitals: 'build', capitalsair: 'build' }[key]; }
 
   /* Drop a goal you do not want, free. A different one takes its place. */
   function skip(state, id) {
@@ -851,7 +860,7 @@
         G.missed.unshift({ title: g.title, day: state.day });
         if (G.missed.length > 25) G.missed.pop();
         out.push({ type: 'goalExpired', goal: g });
-      } else if (g.deadline === undefined && g.start !== undefined && state.day - g.start >= (g.key === 'corridor' || g.key === 'capitals' ? 2 * RETIRE_DAYS : RETIRE_DAYS)) {   // v106: corridors and capitals get 180 days
+      } else if (g.deadline === undefined && g.start !== undefined && state.day - g.start >= (g.key === 'corridor' || g.key === 'capitals' || g.key === 'capitalsair' ? 2 * RETIRE_DAYS : RETIRE_DAYS)) {   // v106: corridors and capitals get 180 days
         // v102: open-ended goals that sat unfinished for 90 days are retired, no penalty, so they don't block a slot for ever
         G.retired = (G.retired || 0) + 1; remember(G, g.key);
         out.push({ type: 'goalRetired', goal: g });
@@ -1006,16 +1015,24 @@
       else if (CAPITAL_EXTRA[cc] && project) { var q = project(CAPITAL_EXTRA[cc][0], CAPITAL_EXTRA[cc][1]); CAP_PTS.push({ n: CAPITALS[cc], cc: cc, x: q.x, y: q.y }); }
     });
   }
-  function groundStops(state) {   // stops on working ground lines with vehicles
+  function groundStops(state, anyWay) {   // stops on working ground lines with vehicles (v108 anyWay: flights too, airports marked .air)
     var sMap = S.stationMap(state), out = [], seen = {};
-    working(state).forEach(function (L) { if (L.vehicles <= 0 || S.MODES[L.mode].straight) return; L.stations.forEach(function (id) { if (seen[id]) return; seen[id] = 1; var s0 = sMap.get(id); if (s0) out.push(s0); }); });
-    return out;
+    working(state).forEach(function (L) {
+      var air = S.MODES[L.mode].straight;
+      if (L.vehicles <= 0 || (air && !anyWay)) return;
+      L.stations.forEach(function (id) { var s0 = sMap.get(id); if (!s0) return; if (!seen[id]) { seen[id] = { s: s0, air: false }; out.push(seen[id]); } if (air) seen[id].air = true; });
+    });
+    return out.map(function (o) { return anyWay ? o : o.s; });
   }
-  function capitalsJoined(state) {
-    var ground = netGroups(state, true), stops = groundStops(state), per = {}, served = 0;
+  var CAPITAL_AIR_M = 25000;   // v108: by air, an airport within 25 km counts (as in big contracts)
+  function capitalsJoined(state, anyWay) {
+    var ground = netGroups(state, !anyWay), stops = groundStops(state, anyWay), per = {}, served = 0;
     CAP_PTS.forEach(function (c) {
       var gs = {};
-      stops.forEach(function (s0) { if (Math.abs(s0.x - c.x) < 3000 && Math.abs(s0.y - c.y) < 3000 && distM(state, s0, c) <= CAPITAL_M) { var g = ground(s0.id); if (g !== null) gs[g] = 1; } });
+      stops.forEach(function (o) {
+        var s0 = anyWay ? o.s : o, lim = anyWay && o.air ? CAPITAL_AIR_M : CAPITAL_M;
+        if (Math.abs(s0.x - c.x) < 6000 && Math.abs(s0.y - c.y) < 6000 && distM(state, s0, c) <= lim) { var g = ground(s0.id); if (g !== null) gs[g] = 1; }
+      });
       var ks = Object.keys(gs); if (ks.length) served++;
       ks.forEach(function (g) { (per[g] = per[g] || []).push(c.n); });
     });
