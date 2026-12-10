@@ -173,7 +173,7 @@
     var t = (typeof performance !== 'undefined' ? performance.now() : Date.now()) / 1000;
     state.goals.active.forEach(function (g) {
       if (!g.spot) return;
-      var p = toScreen(g.spot), r = Math.max(10, 400 / S.mScale(state, g.spot.y) * V.s), pulse = 1 + 0.08 * Math.sin(t * 3);
+      var p = toScreen(g.spot), r = Math.max(10, (g.key === 'spot' ? (TGGoals.SPOT_M || 1000) : 400) / S.mScale(state, g.spot.y) * V.s), pulse = 1 + 0.08 * Math.sin(t * 3);
       ctx.strokeStyle = '#FFCB0D'; ctx.fillStyle = 'rgba(255,203,13,0.12)'; ctx.lineWidth = 2.5; ctx.setLineDash([8, 6]);
       ctx.beginPath(); ctx.arc(p.x, p.y, r * pulse, 0, 6.283); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
       ctx.fillStyle = '#FFCB0D'; ctx.beginPath(); ctx.arc(p.x, p.y, 5, 0, 6.283); ctx.fill();
