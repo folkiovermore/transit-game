@@ -2,7 +2,7 @@
 
 A Mini Metro style public transport game on a real OpenStreetMap map, anywhere in the world. You build the whole network yourself: connect where people live to where they work, keep your balance above zero, and watch the cities grow around your lines. You can connect the whole world if you can afford it.
 
-Personal project, single player, not advertised. Plain HTML, CSS and JavaScript, no build step. Current version: **v92** (`CACHE` in `sw.js` is `transit-game-v92`).
+Personal project, single player, not advertised. Plain HTML, CSS and JavaScript, no build step. Current version: **v93** (`CACHE` in `sw.js` is `transit-game-v93`).
 
 - Repo: github.com/folkiovermore/transit-game (Monika uploads the files herself from a zip; her GitHub is not linked to Claude).
 - Hosted on GitHub Pages, installable as an app (PWA), online only.
@@ -60,10 +60,12 @@ Personal project, single player, not advertised. Plain HTML, CSS and JavaScript,
 | Commuter rail | 100,000 | 80 km/h | 1.5 km | 400 m |
 | Metro | 300,000 | 55 km/h | 900 m | 300 m |
 | Intercity rail | 1,500,000 | 160 km/h | 2.5 km | 8 km |
+| High-speed rail (v93) | 2,000,000 | 250 km/h | 3 km | 20 km |
 | Plane | 3,000,000 | 650 km/h | 25 km (flights and long trips only) | 150 km |
 
 All numbers live in `MODES` and `BAL` at the top of `js/sim.js` (`catchM`, `unlockPax`, `minSpacingM`, costs). Stations must be at least 40 m apart.
 
+- **High-speed rail (v93):** `MODES.hsr` (tag HSR): track €2.6M/km, stations €1.5M, trains €8M (€4,500 a day), 3-minute stops. Types: short set 300, single set (AVE, ICE 3) 420 (base), double-deck (TGV Duplex) 510, long set (Eurostar e320) 900, two double-deck sets 1,020. Drawn as a white train with a nose at both ends. Real stops snap to railway stations within 800 m. To let fast trains compete, a flight now counts 60 minutes of check-in and security when riders choose their route (`MODES.plane.boardMin`, routing only; capacity unchanged): a 500 km trip goes by high-speed rail, 1,500 km by plane (test in `tests/test.js`). Riders and profit on the day-1213 save were unchanged by this.
 - **Planes:** airports cost 20M (15k a day), planes 15M (60k a day), route track almost nothing, fares 20% of the normal per-km fare. Drawn as dashed straight lines, not bundled. An airport's 25 km reach counts only for flights and long-distance trips; everyday trips use ground reach (v71, otherwise one bus at an airport carried a whole city).
 - **Ferries:** the game has no water map. You place ferry stops yourself; a new ferry stop with no ferry terminal and no water within 600 m gets a warning, not a block (`checkWater`).
 
@@ -120,12 +122,19 @@ One type per line for the whole fleet (`line.tier`, `TIERS[mode]`; `vehCap`, `ve
 - **Map data card** (Menu): areas loaded around your stops with a progress bar, a full scrolling "Missing data near" list (tap a stop to load it first), live readout of the running area (which quarter, seconds, attempt, each server's last answer, cooldown), failed and skipped areas. Buttons: **Load data around my stops**, **Load the centre of each stop first (airports first)**, **Skip this area**, **Try the skipped areas again**. Loading speed Careful 1 / Normal 2 / Fast 3 areas at once.
 - Panning at zoom 13 or closer loads what is on screen when the queue is not running. Dashed squares are loaded, dark squares not yet.
 
+## City requests (v93, `js/goals.js`)
+
+- A town you serve (stops on working lines with that `s.town`, 2+ stops) asks for a connection: **area** = a neighbourhood 1.5–8 km from its stops with 1,500+ homes and jobs in a ~700 m square and no working stop within 800 m (40 days, stop within 500 m of the marker); **town** = a satellite town or village 6–35 km out with 3,000+ residents in a ~2 km square and no stop within 2 km (60 days, stop within 1 km). Picked from the 8 biggest candidates; towns weighted by the square root of their stop count.
+- Done when a stop on a working line is within reach of the marker **and** joined to the asking town's network (same lines, shared stops or walking interchanges: `netGroups`). Reward 1.5x / 2.2x the goal reward base.
+- At most 2 active; a new one 12–21 days after the last (first 3 days after loading). Stored in `state.req` (`active`, `next`, `mood`, `done`, `missed`). Town mood 0–100 (start 50): done +15, missed −10, declined −5; shown as 😀🙂😐😠 on the request card, the Cities list and the city page (flavour only for now).
+- Goals sheet: City requests section above the goals (Show on map, Decline). Map: purple dashed ring with "🏛 Place → Town". The place name comes from Nominatim (zoom 14: suburb for areas, village or town for towns), queued ahead of stop names (`pumpReqNames`). Achievements: Good neighbour (1), Town hall regular (5), Council favourite (15), Freedom of the city (40); 101 in all.
+
 ## Goals, events, achievements (`js/goals.js`)
 
 - **Goals:** three active at once, paid in money. 48 types in four kinds: 25 build, 10 numbers, 7 contracts (time-limited, no penalty if missed, e.g. serve the marked busy area within 50 km), 6 challenges (e.g. every line in profit, lean network with every line at least 25% full). Targets scale with the network, rewards with daily profit. Every goal can be skipped for free. The last 12 types you finished, missed or skipped are avoided while others fit (`G.recent`). Recently missed contracts are listed.
 - **Seasons:** a year is 120 days. Summer +6% riders, winter −8%.
 - **Events:** about one every 10 days, at most two at once. 34 types: 13 bad (strike, fuel prices, storm, flooding, signal failure…), 12 good (festival, big match, tourist boom, subsidy…) and 9 at landmarks you serve (cup final, stadium concert, blockbuster exhibition, baby animal at the zoo, big sales…). One-off bills never take more than 25% of your balance. `CATALOGUE`, `fx(state)`, `lmEvent`.
-- **Achievements:** 97 permanent badges (passengers, riders, profit, savings, lines, stops, countries, continents, coverage, time, goals, network one-offs, fleet, distance, landmarks, real names). Kept in `state.ach` (`ACH`, `checkAch`, `achList`). Three or more at once show as one message.
+- **Achievements:** 101 permanent badges (passengers, riders, profit, savings, lines, stops, countries, continents, coverage, time, goals, network one-offs, fleet, distance, landmarks, real names). Kept in `state.ach` (`ACH`, `checkAch`, `achList`). Three or more at once show as one message.
 
 ## Saving (`js/storage.js`, `js/game.js`)
 
@@ -163,8 +172,8 @@ A single-file copy is published as an artifact for quick checks. It can't reach 
 - No water map: lines can cross water for free and ferries aren't restricted to water (shore warning only).
 - Growth adds generated blocks near existing demand; it doesn't follow real city expansion.
 - Very large networks (day 1173: 54 lines, 166k blocks, 7,432 landmarks) are heavy on phones; the worker and packed saves keep it playable.
-- Ideas not chosen yet: tube map view, network timelapse, daily newspaper, express services, through-running, station sizes, fares, line history.
+- Ideas not chosen yet: passenger flow map, line load chart, night trains, cable cars, passenger reviews, weather by place, ageing fleets, park & ride, tunnels and bridges with a water map, photo mode, records page, tube map view, network timelapse, daily newspaper, express services, through-running, station sizes, fares, line history.
 
 ## Version history (short)
 
-- v41 air demand · v43 4x faster calculation · v47–v48 smaller squares, network pauses · v49 150 vehicles per line · v50–v52 growth ceiling and scale back · v53 live loading readout · v54 longer time limits · v55 centre of each stop first · v56 quarters saved as they finish · v57 busy-area goal within 50 km · v58–v59, v70 catchments · v60 full stop list · v61–v62, v79, v81 more servers and continent servers · v63 phone storage fix, faster gravity · v64 40-character line names · v65 loops · v66 12 more goal types · v67 walking interchanges · v68 vehicle types · v69 achievements · v71 airport reach for flights only · v72 naming goal checks at once · v73 real stops, landmarks · v74 real stops for all stops, ferry shore check · v75 background calculation, landmark events · v76 find a place · v77 no colour clashes · v78 server error pages · v80 per-server readout · v82 smaller saves · v83 more goals and badges · v84 automatic line names · v85 branches · v86 follow a passenger, city pages, undo · v87 airport code retry · v88 follow a passenger from airports · v89 line chips in the stop panel open the line · v90 more real stations found · v91 towns looked up for all stops · v92 Lines/Cities tabs
+- v41 air demand · v43 4x faster calculation · v47–v48 smaller squares, network pauses · v49 150 vehicles per line · v50–v52 growth ceiling and scale back · v53 live loading readout · v54 longer time limits · v55 centre of each stop first · v56 quarters saved as they finish · v57 busy-area goal within 50 km · v58–v59, v70 catchments · v60 full stop list · v61–v62, v79, v81 more servers and continent servers · v63 phone storage fix, faster gravity · v64 40-character line names · v65 loops · v66 12 more goal types · v67 walking interchanges · v68 vehicle types · v69 achievements · v71 airport reach for flights only · v72 naming goal checks at once · v73 real stops, landmarks · v74 real stops for all stops, ferry shore check · v75 background calculation, landmark events · v76 find a place · v77 no colour clashes · v78 server error pages · v80 per-server readout · v82 smaller saves · v83 more goals and badges · v84 automatic line names · v85 branches · v86 follow a passenger, city pages, undo · v87 airport code retry · v88 follow a passenger from airports · v89 line chips in the stop panel open the line · v90 more real stations found · v91 towns looked up for all stops · v92 Lines/Cities tabs · v93 high-speed rail, city requests

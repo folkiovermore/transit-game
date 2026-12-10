@@ -173,6 +173,7 @@
     rail: { r: 350, q: ['nwr["railway"~"^(station|halt)$"]["name"]', 'nwr["public_transport"="station"]["train"="yes"]["name"]', 'node["railway"="stop"]["name"]'] },
     intercity: { r: 500, q: ['nwr["railway"="station"]["name"]', 'nwr["public_transport"="station"]["train"="yes"]["name"]'] },
     ferry: { r: 600, q: ['nwr["amenity"="ferry_terminal"]["name"]', 'node["public_transport"="stop_position"]["ferry"="yes"]["name"]'] },
+    hsr: { r: 800, q: ['nwr["railway"="station"]["name"]', 'nwr["public_transport"="station"]["train"="yes"]["name"]'] },
     plane: { r: 15000, q: ['nwr["aeroway"="aerodrome"]["iata"]["name"]'] },
     any: { r: 150, q: ['node["railway"~"^(station|halt|tram_stop)$"]["name"]', 'node["highway"="bus_stop"]["name"]', 'nwr["amenity"="ferry_terminal"]["name"]'] }
   };

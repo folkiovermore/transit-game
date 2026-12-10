@@ -180,6 +180,16 @@
       ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#FFCB0D';
       ctx.fillText('Goal', p.x, p.y - r * pulse - 6);
     });
+    ((state.req && state.req.active) || []).forEach(function (r) {   // v93: city requests, purple
+      var p = toScreen(r.spot), rr = Math.max(12, r.r / S.mScale(state, r.spot.y) * V.s), pulse = 1 + 0.06 * Math.sin(t * 2.5);
+      ctx.strokeStyle = '#B07CFF'; ctx.fillStyle = 'rgba(176,124,255,0.13)'; ctx.lineWidth = 2.5; ctx.setLineDash([8, 6]);
+      ctx.beginPath(); ctx.arc(p.x, p.y, rr * pulse, 0, 6.283); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = '#B07CFF'; ctx.beginPath(); ctx.arc(p.x, p.y, 5, 0, 6.283); ctx.fill();
+      ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'center';
+      var lbl = '🏛 ' + (r.place || 'Request') + ' → ' + r.town;
+      ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(20,21,23,0.85)'; ctx.strokeText(lbl, p.x, p.y - rr * pulse - 6); ctx.fillStyle = '#CDB2FF'; ctx.fillText(lbl, p.x, p.y - rr * pulse - 6);
+      ctx.textAlign = 'left';
+    });
     var sMap = S.stationMap(state);
     TGGoals.activeEvents(state).forEach(function (e) {
       var sp = e.spot || (e.x !== undefined ? e : null);
@@ -315,6 +325,21 @@
         bodyCar(x, -h * 0.9, cw, h * 1.8, 3, color, load); windows(x + 2, x + cw - 2, h * 0.7, 2);
       }
       ctx.fillStyle = '#17181a'; for (i = 1; i < parts; i++) ctx.fillRect(-len / 2 + i * (cw + gap) - gap, -1, gap, 2);
+      return;
+    }
+    if (mode === 'hsr') {   // v93: a long white train with a pointed nose at both ends
+      var hc = 5, hg = 1.2, hw = (len - hg * (hc - 1)) / hc;
+      for (i = 0; i < hc; i++) {
+        var hx = -len / 2 + i * (hw + hg);
+        if (i === 0 || i === hc - 1) {
+          var dir = i === 0 ? -1 : 1, bx = i === 0 ? hx + hw : hx;
+          ctx.fillStyle = '#F2F2F2'; ctx.strokeStyle = '#17181a'; ctx.lineWidth = 1.6;
+          ctx.beginPath(); ctx.moveTo(bx, -h * 0.85); ctx.quadraticCurveTo(bx + dir * hw * 1.1, -h * 0.75, bx + dir * hw * 1.45, 0);
+          ctx.quadraticCurveTo(bx + dir * hw * 1.1, h * 0.75, bx, h * 0.85); ctx.closePath(); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = 'rgba(15,20,26,0.78)'; ctx.fillRect(Math.min(bx, bx + dir * hw * 0.75), -h * 0.32, hw * 0.35, h * 0.64);
+          ctx.globalAlpha = 0.3 + 0.7 * load; ctx.fillStyle = color; ctx.fillRect(Math.min(bx, bx + dir * hw * 0.4) , h * 0.45, hw * 0.4, h * 0.25); ctx.globalAlpha = 1;
+        } else { bodyCar(hx, -h * 0.85, hw, h * 1.7, 2, color, load); windows(hx + 1.2, hx + hw - 1.2, h * 0.55, 3); }
+      }
       return;
     }
     if (mode === 'metro' || mode === 'rail' || mode === 'intercity') {
@@ -814,6 +839,23 @@
   function pumpNames() {
     if (nameBusy || !nameQueue.length || !state) return;
     var st = state, id = nameQueue.shift();
+    if (typeof id === 'string' && id.indexOf('req:') === 0) {   // v93: name of a city request's place
+      var rq = ((st.req && st.req.active) || []).filter(function (q) { return 'req:' + q.id === id; })[0];
+      if (!rq) return pumpNames();
+      nameBusy = true;
+      var rl = map.unproject(L.point(centerPx.x + rq.spot.x, centerPx.y + rq.spot.y), Z);
+      fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&addressdetails=1&lat=' + rl.lat.toFixed(6) + '&lon=' + rl.lng.toFixed(6))
+        .then(function (r) { if (!r.ok) throw new Error('bad status'); return r.json(); })
+        .then(function (j) {
+          var a = (j && j.address) || {};
+          var pl = rq.type === 'area' ? (a.suburb || a.neighbourhood || a.quarter || a.city_district || a.village || a.town || a.hamlet) : (a.village || a.town || a.suburb || a.hamlet || a.city || a.municipality);
+          rq.place = pl && pl !== rq.town ? pl : (a.suburb || a.neighbourhood || a.village || a.town || '');
+          scheduleSave(); if (ui.sheet === 'goals') renderSheet();
+        })
+        .catch(function () { rq.asked = 0; })
+        .then(function () { setTimeout(function () { nameBusy = false; pumpNames(); }, 1100); });
+      return;
+    }
     var s = S.stationMap(st).get(id);
     if (!s || (s.named && s.cc !== undefined && s.town !== undefined)) return pumpNames();
     nameBusy = true;
@@ -931,6 +973,9 @@
       else if (ev.type === 'goalExpired') toast('Contract ran out: ' + ev.goal.title, 4200);
       else if (ev.type === 'event') toast((ev.event.good ? 'Good news: ' : 'Trouble: ') + ev.event.title, 5200);
       else if (ev.type === 'eventEnd') toast('Over: ' + ev.event.title, 3000);
+      else if (ev.type === 'reqNew') { pumpReqNames(); toast('🏛 New request from ' + ev.req.town + ': ' + (ev.req.type === 'area' ? 'a neighbourhood wants a stop' : 'a town nearby wants a link') + '. See Goals.', 5200); }
+      else if (ev.type === 'reqDone') toast('🏛 ' + ev.req.town + ' is pleased: ' + (ev.req.place || 'the request') + ' is connected. +' + fmt(ev.req.reward), 5200);
+      else if (ev.type === 'reqMissed') toast('🏛 ' + ev.req.town + ' is disappointed: ' + (ev.req.place || 'the request') + ' was not connected in time', 5200);
       else if (ev.type === 'ach') toast('🏆 Achievement: ' + ev.ach.title + ' ' + ev.ach.icon, 5200);
       else if (ev.type === 'achBulk') toast('🏆 ' + ev.count + ' achievements unlocked from your progress so far. See Goals > Achievements.', 6500);
     });
@@ -1010,7 +1055,7 @@
      A line without a name of your own is called after its ends, in your style: "[IC] Warszawa - Kraków", "[PLANE] EIDW - EGLL",
      and inside one town "[BUS] Dublin Abbey Street - Brackenstown Road". The names update as the line changes. Renaming a line
      yourself switches it off for that line; saving an empty name switches it back on. */
-  var MODE_TAG = { bus: 'BUS', tram: 'TRAM', lightrail: 'LR', metro: 'M', rail: 'CR', intercity: 'IC', coach: 'C', ferry: 'F', plane: 'PLANE' };
+  var MODE_TAG = { bus: 'BUS', tram: 'TRAM', lightrail: 'LR', metro: 'M', rail: 'CR', intercity: 'IC', hsr: 'HSR', coach: 'C', ferry: 'F', plane: 'PLANE' };
   function shortName(n) { return String(n || '').replace(/\s*\(.*?\)\s*$/, '').replace(/…$/, '').trim(); }
   function autoLineName(L) {
     var n = L.stations.length; if (n < 2) return null;
@@ -1181,7 +1226,8 @@
     if (nt) h += '<p class="muted small">' + (nameQueue.length || nameBusy ? 'Looking up the towns of ' + nt + ' stops, one a second (about ' + Math.max(1, Math.ceil(nt * 1.2 / 60)) + ' min). The list fills in as they arrive; you can keep playing.' : nt + ' stops have no town yet. <a href="#" data-act="lookuptowns">Look them up now</a>') + '</p>';
     h += '<input id="cityQ" class="search" type="search" placeholder="Find a city" value="' + esc(ui.cityQ || '') + '" autocomplete="off">';
     h += '<div class="citylist">' + list.filter(function (c) { return !q || c.town.toLowerCase().indexOf(q) >= 0 || c.country.toLowerCase().indexOf(q) >= 0; }).map(function (c) {
-      return '<button type="button" class="cityrow" data-act="city" data-key="' + esc(c.key) + '"><span class="flag">' + flagOf(c.cc) + '</span><span class="cname"><b>' + esc(c.town) + '</b><span class="muted small">' +
+      var md = window.TGGoals && TGGoals.moodOf ? TGGoals.moodOf(state, c.key) : 50, hasReq = ((state.req && state.req.active) || []).some(function (r) { return r.city === c.key; });
+      return '<button type="button" class="cityrow" data-act="city" data-key="' + esc(c.key) + '"><span class="flag">' + flagOf(c.cc) + '</span><span class="cname"><b>' + esc(c.town) + ' ' + moodFace(md) + (hasReq ? ' 🏛' : '') + '</b><span class="muted small">' +
         c.lines.length + (c.lines.length === 1 ? ' line' : ' lines') + ' · ' + c.stops.length + (c.stops.length === 1 ? ' stop' : ' stops') + '</span></span><span class="cnum"><b>' + num(c.from + c.to) + '</b><span class="muted small">trips / day</span></span></button>';
     }).join('') + '</div>';
     return h;
@@ -1190,7 +1236,10 @@
     var c = cityList().find(function (x) { return x.key === ui.cityKey; });
     if (!c) return head('City', 'No working stops here any more', 'cities');
     var st = state.stats || { lines: {} };
-    var h = head(flagOf(c.cc) + ' ' + esc(c.town), esc(c.country || ''), 'cities');
+    var mood = window.TGGoals && TGGoals.moodOf ? TGGoals.moodOf(state, c.key) : 50;
+    var h = head(flagOf(c.cc) + ' ' + esc(c.town), esc(c.country || '') + ' · council mood ' + moodFace(mood) + ' ' + mood + '/100', 'cities');
+    var myReq = ((state.req && state.req.active) || []).filter(function (r) { return r.city === c.key; });
+    if (myReq.length) h += '<p class="small">🏛 <b>' + reqTitle(myReq[0]) + '</b> <a href="#" data-act="reqshow" data-id="' + myReq[0].id + '">Show on map</a> · <a href="#" data-act="goals">all requests</a></p>';
     h += '<div class="stats"><div><b>' + num(c.pop) + '</b><span>residents near your stops</span></div><div><b>' + num(c.jobs) + '</b><span>jobs near your stops</span></div>' +
       '<div><b>' + num(c.from) + '</b><span>trips by people living here</span></div><div><b>' + num(c.to) + '</b><span>trips coming here</span></div>' +
       '<div><b>' + c.stops.length + '</b><span>stops</span></div><div><b>' + num(c.wait) + '</b><span>left behind / day</span></div></div>';
@@ -1663,6 +1712,32 @@
     return h;
   }
 
+  /* ---------- v93: city requests ---------- */
+  function moodFace(v) { return v >= 70 ? '😀' : v >= 50 ? '🙂' : v >= 30 ? '😐' : '😠'; }
+  function reqTitle(r) { var pl = r.place ? esc(r.place) : (r.type === 'area' ? 'a neighbourhood' : 'a town nearby'); return r.type === 'area' ? 'A stop for ' + pl : 'Connect ' + pl + ' to ' + esc(r.town); }
+  function reqDesc(r) {
+    var pl = r.place ? esc(r.place) : 'This place';
+    return r.type === 'area' ? pl + ', ' + r.km + ' km from ' + esc(r.town) + '\'s nearest stop, has no stop: ' + num(r.pop) + ' people live and ' + num(r.jobs) + ' work there. Put a stop within 500 m of the marker, joined to ' + esc(r.town) + '\'s network.'
+      : pl + ' (' + num(r.pop) + ' people, ' + r.km + ' km out) wants a link into ' + esc(r.town) + '. Put a stop within 1 km of the marker, on a line joined to ' + esc(r.town) + '\'s network (a shared stop or a short walk counts).';
+  }
+  function requestsHtml(T) {
+    if (!T.ensureReq) return '';
+    var R = T.ensureReq(state), h = '<div class="muted small"><b>City requests</b> 🏛 towns you serve asking for a connection</div>';
+    if (!R.active.length) h += '<div class="card muted">No requests right now. ' + (state.day < R.next ? 'The next one comes in about ' + (R.next - state.day) + ' days.' : 'One comes as soon as a town you serve has somewhere that needs you.') + '</div>';
+    R.active.forEach(function (r) {
+      var p = T.reqProgress(state, r), left = Math.max(0, r.deadline - state.day + 1), mood = T.moodOf(state, r.city);
+      h += '<div class="card goalcard reqcard"><span class="lrow"><b>' + reqTitle(r) + '</b><span class="grow"></span><span class="pos">+' + fmt(r.reward) + '</span></span>' +
+        '<span class="muted">' + flagOf(r.cc) + ' ' + esc(r.town) + ' council ' + moodFace(mood) + ' · ' + reqDesc(r) + '</span>' +
+        '<span class="lrow muted small"><span>' + esc(p.text) + '</span><span class="grow"></span><span>' + left + ' days left</span></span>' +
+        '<span class="lrow"><button type="button" class="btn small" data-act="reqshow" data-id="' + r.id + '">Show on map</button><span class="grow"></span><button type="button" class="btn small" data-act="reqdecline" data-id="' + r.id + '">Decline</button></span></div>';
+    });
+    if (R.done || R.missed) h += '<div class="muted small">' + R.done + ' done · ' + R.missed + ' missed. Done: +15 town mood, missed: −10, declined: −5.</div>';
+    return h;
+  }
+  function pumpReqNames() {   // the marker's place name (suburb, village or town) from OpenStreetMap
+    ((state && state.req && state.req.active) || []).forEach(function (r) { if (r.place === undefined && !r.asked) { r.asked = 1; nameQueue.unshift('req:' + r.id); pumpNames(); } });   // goes ahead of stop names
+  }
+
   function sheetGoals() {
     var T = window.TGGoals;
     if (!T) return head('Goals', 'Not available');
@@ -1673,6 +1748,7 @@
       '<button type="button" class="seg' + (ui.goalTab === 'ach' ? ' on' : '') + '" data-act="goaltab" data-id="ach">Achievements ' + ad + '/' + al.length + '</button></div>';
     if (ui.goalTab === 'ach') return h + achHtml(T, al);
     var labels = { build: 'Build', numbers: 'Numbers', contract: 'Contract', challenge: 'Challenge' };
+    h += requestsHtml(T);
     h += '<div class="muted small"><b>Active goals</b>, paid when done</div>';
     G.active.forEach(function (g) {
       var p = T.progress(state, g, m);
@@ -2053,6 +2129,9 @@
       case 'gostop': { var gs = S.stationMap(state).get(id); if (gs) { selectStation(id); fitGame([gs, { x: gs.x + 40, y: gs.y + 40 }, { x: gs.x - 40, y: gs.y - 40 }], true); } break; }
       case 'cityof': { var cs = S.stationMap(state).get(id); if (cs) { ui.cityKey = cityKey(cs); ui.sheet = 'city'; renderSheet(); } break; }
       case 'undo': doUndo(); break;
+      case 'goals': ui.sheet = 'goals'; ui.goalTab = 'goals'; renderSheet(); renderDock(); break;
+      case 'reqshow': { var rq2 = ((state.req && state.req.active) || []).filter(function (q) { return q.id === id; })[0]; if (rq2) { var rp = rq2.r / S.mScale(state, rq2.spot.y) * 2.5, ns = []; state.stations.forEach(function (s0) { if (s0.town === rq2.town) ns.push(s0); }); var near0 = ns.sort(function (a, b) { return Math.hypot(a.x - rq2.spot.x, a.y - rq2.spot.y) - Math.hypot(b.x - rq2.spot.x, b.y - rq2.spot.y); })[0]; var pts = [{ x: rq2.spot.x - rp, y: rq2.spot.y - rp }, { x: rq2.spot.x + rp, y: rq2.spot.y + rp }]; if (near0) pts.push(near0); fitGame(pts, true); } break; }
+      case 'reqdecline': if (window.TGGoals) { var dr = TGGoals.declineRequest(state, id); if (dr) toast(dr.town + ' takes note (mood −5)'); renderSheet(); scheduleSave(); } break;
       case 'gotoline': { var gl = +t.getAttribute('data-id'); if (S.lineById(state, gl)) selectLine(gl); break; }
       case 'undo':
         res = S.undoLastStop(state, ui.editing || ui.selLine);
@@ -2154,6 +2233,7 @@
     updateHud(); renderDock(); renderSheet(); renderBanner();
     state.stations.forEach(function (x) { if (x.named && !x.custom && /^[A-Za-z]?\d{1,4}[A-Za-z]?$/.test(String(x.name).trim())) { x.named = false; x.name = 'Stop ' + x.id; } });
     nameQueue = []; queueUnnamed();
+    ((state.req && state.req.active) || []).forEach(function (r) { if (r.place === undefined) r.asked = 0; }); pumpReqNames();
     upgradeOldSave(state);
     setTimeout(ensureView, 2500);
     if (state.over) showOver();
@@ -2731,7 +2811,7 @@
   window.addEventListener('load', init);
   /* test helper: draws every vehicle shape big on a given canvas */
   function shapeSheet(c) {
-    var old = ctx, modes = ['bus', 'coach', 'tram', 'lightrail', 'metro', 'rail', 'intercity', 'ferry', 'plane'];
+    var old = ctx, modes = ['bus', 'coach', 'tram', 'lightrail', 'metro', 'rail', 'intercity', 'hsr', 'ferry', 'plane'];
     ctx = c.getContext('2d'); ctx.fillStyle = '#222'; ctx.fillRect(0, 0, c.width, c.height);
     modes.forEach(function (m, i) {
       ctx.save(); ctx.translate(c.width / 2, 40 + i * 70); ctx.scale(2.5, 2.5);

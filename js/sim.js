@@ -14,8 +14,10 @@
   MODES.intercity = { name: 'Intercity rail', speed: 160, cap: 700, trackKm: 1200000, platform: 800000, vehicle: 4000000, vehicleDay: 2500, maintKmDay: 100, minSpacingM: 8000, dwellMin: 4, catchM: 2500, unlockPax: 1500000 };
   MODES.ferry = { name: 'Ferry', speed: 25, cap: 300, trackKm: 150000, platform: 300000, vehicle: 1500000, vehicleDay: 700, maintKmDay: 20, minSpacingM: 500, dwellMin: 3, catchM: 4000, unlockPax: 40000 };
   MODES.coach = { name: 'Coach', speed: 70, cap: 50, trackKm: 120000, platform: 40000, vehicle: 260000, vehicleDay: 420, maintKmDay: 25, minSpacingM: 5000, dwellMin: 6, catchM: 1500, unlockPax: 75000 };
-  MODES.plane = { name: 'Plane', speed: 650, cap: 180, trackKm: 3000, platform: 20000000, platDay: 15000, vehicle: 15000000, vehicleDay: 60000, fareMult: 0.2, maintKmDay: 0, minSpacingM: 150000, dwellMin: 35, catchM: 25000, unlockPax: 3000000, straight: true };
-  MODES.bus.vlen = 1.7; MODES.coach.vlen = 2.4; MODES.plane.vlen = 3.4; MODES.tram.vlen = 2.2; MODES.lightrail.vlen = 2.6; MODES.metro.vlen = 2.8; MODES.rail.vlen = 3.2; MODES.intercity.vlen = 3.6; MODES.ferry.vlen = 2.4;
+  // v93: high-speed rail (AVE, TGV, ICE, Eurostar): faster than intercity, stations far apart, dear to build
+  MODES.hsr = { name: 'High-speed rail', speed: 250, cap: 420, trackKm: 2600000, platform: 1500000, vehicle: 8000000, vehicleDay: 4500, maintKmDay: 220, minSpacingM: 20000, dwellMin: 3, catchM: 3000, unlockPax: 2000000 };
+  MODES.plane = { boardMin: 60, name: 'Plane', speed: 650, cap: 180, trackKm: 3000, platform: 20000000, platDay: 15000, vehicle: 15000000, vehicleDay: 60000, fareMult: 0.2, maintKmDay: 0, minSpacingM: 150000, dwellMin: 35, catchM: 25000, unlockPax: 3000000, straight: true };
+  MODES.bus.vlen = 1.7; MODES.coach.vlen = 2.4; MODES.plane.vlen = 3.4; MODES.tram.vlen = 2.2; MODES.lightrail.vlen = 2.6; MODES.metro.vlen = 2.8; MODES.rail.vlen = 3.2; MODES.intercity.vlen = 3.6; MODES.hsr.vlen = 3.9; MODES.ferry.vlen = 2.4;
   /* v68: vehicle types. A whole line uses one type. k scales the vehicle price and its daily cost; len scales the drawing.
      The type marked base matches the old numbers, so existing lines are unchanged until you switch. */
   var TIERS = {
@@ -27,6 +29,7 @@
     rail: [{ name: '3 cars', cap: 350, k: 0.6, len: 0.6 }, { name: '6 cars', cap: 600, k: 1, base: true }, { name: '8 cars', cap: 800, k: 1.3, len: 1.3 }, { name: '12 cars', cap: 1200, k: 1.9, len: 1.8 }],
     intercity: [{ name: '5 cars', cap: 400, k: 0.6, len: 0.65 }, { name: '9 cars', cap: 700, k: 1, base: true }, { name: '12 cars', cap: 900, k: 1.25, len: 1.3 }, { name: 'Double-deck pair', cap: 1100, k: 1.5, len: 1.6 }],
     ferry: [{ name: 'Water bus', cap: 100, k: 0.4, len: 0.6 }, { name: 'Passenger ferry', cap: 300, k: 1, base: true }, { name: 'Large ferry', cap: 800, k: 2, len: 1.4 }, { name: 'Cruise ferry', cap: 1800, k: 3.5, len: 1.9 }],
+    hsr: [{ name: 'Short set (6 cars)', cap: 300, k: 0.8, len: 0.8 }, { name: 'Single set (AVE, ICE 3)', cap: 420, k: 1, base: true }, { name: 'Double-deck set (TGV Duplex)', cap: 510, k: 1.2 }, { name: 'Long set (Eurostar e320)', cap: 900, k: 1.9, len: 1.5 }, { name: 'Two double-deck sets', cap: 1020, k: 2.3, len: 1.8 }],
     plane: [{ name: 'Embraer E175', cap: 88, k: 0.55, len: 0.75 }, { name: '737-800 / A320', cap: 180, k: 1, base: true }, { name: '737 MAX 10 / A321neo', cap: 220, k: 1.15, len: 1.15 }, { name: 'A330 / 787', cap: 300, k: 1.7, len: 1.35 }, { name: 'A380', cap: 520, k: 2.7, len: 1.6 }]
   };
   function baseTier(mode) { var t = TIERS[mode] || []; for (var i = 0; i < t.length; i++) if (t[i].base) return i; return 0; }
@@ -55,7 +58,7 @@
     return line.vehicles * (m.vehicle * t[idx].k - 0.5 * vehPrice(line));
   }
 
-  var MODE_ORDER = ['bus', 'tram', 'lightrail', 'coach', 'rail', 'metro', 'intercity', 'ferry', 'plane'];
+  var MODE_ORDER = ['bus', 'tram', 'lightrail', 'coach', 'rail', 'metro', 'intercity', 'hsr', 'ferry', 'plane'];
 
   var BAL = {
     startBalance: 3000000,
@@ -285,7 +288,7 @@
       for (var j = 0; j < L.stations.length - 1; j++) {
         var a = sMap.get(L.stations[j]), b = sMap.get(L.stations[j + 1]);
         var km = edgeM(state, a, b, m.straight) / 1000;
-        var w = km / m.speed * 60 + m.dwellMin;
+        var w = km / m.speed * 60 + m.dwellMin + (m.boardMin || 0);   // v93: boardMin: check-in and security before a flight, so a fast train can beat a short flight
         var na = node(a.id, L.id), nb = node(b.id, L.id);
         addEdge(na, nb, w, { lid: L.id, i: j, dir: 0, km: km });
         addEdge(nb, na, w, { lid: L.id, i: j, dir: 1, km: km });
@@ -986,7 +989,7 @@
       var m = MODES[L.mode];
       for (var j = 0; j < L.stations.length - 1; j++) {
         var a = sMap.get(L.stations[j]), b = sMap.get(L.stations[j + 1]);
-        var km = edgeM(state, a, b, m.straight) / 1000, w = km / m.speed * 60 + m.dwellMin;
+        var km = edgeM(state, a, b, m.straight) / 1000, w = km / m.speed * 60 + m.dwellMin + (m.boardMin || 0);
         var na = node(a.id, L.id), nb = node(b.id, L.id);
         adj[na].push({ to: nb, w: w, e: { lid: L.id, i: j, km: km } }); adj[nb].push({ to: na, w: w, e: { lid: L.id, i: j, km: km } });
       }
