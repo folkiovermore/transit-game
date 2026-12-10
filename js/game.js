@@ -807,6 +807,9 @@
   }
   function queueUnnamed() {
     state.stations.forEach(function (s) { if (!s.named || s.cc === undefined) queueName(s.id); });
+    // v91: stops on lines whose town is not known yet (saves from before v84) are looked up too, so they show up in Cities
+    var onLine = {}; state.lines.forEach(function (L) { L.stations.forEach(function (id) { onLine[id] = 1; }); });
+    state.stations.forEach(function (s) { if (s.town === undefined && onLine[s.id]) queueName(s.id); });
   }
   function pumpNames() {
     if (nameBusy || !nameQueue.length || !state) return;
@@ -829,6 +832,7 @@
     var a = (j && j.address) || {};
     s.cc = String(a.country_code || '').toUpperCase(); s.country = a.country || '';
     s.town = a.city || a.town || a.village || a.municipality || a.hamlet || '';   // v84: used for automatic line names
+    if (ui.sheet === 'cities' || ui.sheet === 'city') { clearTimeout(ui.cityTimer); ui.cityTimer = setTimeout(renderSheet, 1500); }   // v91: the list fills in as towns arrive
     if (s.named) { scheduleSave(); updateAutoNames(); return; }                 // only the country was missing, keep the name
     var base = a.road || a.pedestrian || a.footway || a.cycleway || a.path || a.neighbourhood || a.suburb || a.quarter || a.village || a.town || a.city_district || a.hamlet;
     if (!base) { s.named = true; return; }
@@ -1166,8 +1170,10 @@
   }
   function sheetCities() {
     var list = cityList(), q = (ui.cityQ || '').trim().toLowerCase();
-    var nt = state.stations.filter(function (s) { return s.town === undefined; }).length;
-    var h = head('Cities', list.length + ' places with working stops' + (nt ? ' · ' + nt + ' stops not looked up yet' : ''), 'stats');
+    var onL = {}; state.lines.forEach(function (L) { if (L.stations.length >= 2) L.stations.forEach(function (id) { onL[id] = 1; }); });
+    var nt = state.stations.filter(function (s) { return s.town === undefined && onL[s.id]; }).length;
+    var h = head('Cities', list.length + (list.length === 1 ? ' place' : ' places') + ' with working stops', 'stats');
+    if (nt) h += '<p class="muted small">' + (nameQueue.length || nameBusy ? 'Looking up the towns of ' + nt + ' stops, one a second (about ' + Math.max(1, Math.ceil(nt * 1.2 / 60)) + ' min). The list fills in as they arrive; you can keep playing.' : nt + ' stops have no town yet. <a href="#" data-act="lookuptowns">Look them up now</a>') + '</p>';
     h += '<input id="cityQ" class="search" type="search" placeholder="Find a city" value="' + esc(ui.cityQ || '') + '" autocomplete="off">';
     h += '<div class="citylist">' + list.filter(function (c) { return !q || c.town.toLowerCase().indexOf(q) >= 0 || c.country.toLowerCase().indexOf(q) >= 0; }).map(function (c) {
       return '<button type="button" class="cityrow" data-act="city" data-key="' + esc(c.key) + '"><span class="flag">' + flagOf(c.cc) + '</span><span class="cname"><b>' + esc(c.town) + '</b><span class="muted small">' +
@@ -2034,6 +2040,7 @@
       case 'tripkind': followPassenger(id, t.getAttribute('data-k')); break;
       case 'tripstop': ui.trip = null; selectStation(id); break;
       case 'cities': ui.sheet = 'cities'; renderSheet(); break;
+      case 'lookuptowns': queueUnnamed(); renderSheet(); break;
       case 'city': ui.cityKey = t.getAttribute('data-key'); ui.sheet = 'city'; renderSheet(); $('sheet').scrollTop = 0; break;
       case 'stats': ui.sheet = 'stats'; renderSheet(); break;
       case 'cityshow': { var cc0 = cityList().find(function (x) { return x.key === ui.cityKey; }); if (cc0) fitGame(cc0.stops, true); break; }
