@@ -38,6 +38,7 @@
     return Math.ceil(v / p) * p;
   }
   var SPOT_M = 1000;                                  // v103: "Serve the marked busy area" counts a stop within 1 km (was 400 m)
+  var LONG_GOALS = { corridor: 1, capitals: 1, capitalsair: 1, roundworld: 1, busyair: 1, islandair: 1 };   // 180 days before they are retired
   var RETIRE_DAYS = 90;                               // v102: a goal without a deadline that is still open after this many days makes way for a new one
   function niceRound(v) {                             // 2 significant digits
     if (v < 10) return Math.max(1, Math.round(v));
@@ -694,6 +695,52 @@
       var T = Math.max(3, cj.best + 2);
       if (T > cj.served + 6) return null;
       return { kind: 'build', title: 'Capitals by air: ' + T + ' capitals in one network', desc: 'Have ' + T + ' national capitals joined in one network, flights included (changes fine). A capital counts with a stop within ' + (CAPITAL_M / 1000) + ' km of its centre, or an airport within ' + (CAPITAL_AIR_M / 1000) + ' km. Joined now (' + cj.best + '): ' + (cj.bestNames.length ? cj.bestNames.join(', ') : 'none') + '.', target: T, reward: round5k(base * 3) };
+    },
+    // ---------- v109: flight goals ----------
+    busyair: function (state, m, base) {
+      if (!m.modes.plane) return null;
+      var b = busyServed(state); if (b.served.length >= BUSY_AIRPORTS.length) return null;
+      var T = b.served.length + 1;
+      return { kind: 'build', title: 'Busiest airports: ' + T + ' of the world\'s top 20', desc: 'Fly to ' + T + ' of the 20 busiest airports in the world (2025 passengers). Served now (' + b.served.length + '): ' + (b.served.join(', ') || 'none') + '. Not yet: ' + b.missing.slice(0, 6).join(', ') + (b.missing.length > 6 ? '…' : '') + '.', target: T, reward: round5k(base * 2.5) };
+    },
+    aircountries: function (state, m, base) {
+      if (!m.modes.plane) return null;
+      var n = airInfo(state).ccs.length, T = n + 1;
+      return { kind: 'build', title: 'Fly to ' + T + ' countries', desc: 'Have airports on your plane lines in ' + T + ' different countries (' + n + ' now). Any real route counts.', target: T, reward: round5k(base * 2) };
+    },
+    airhub2: function (state, m, base) {
+      if (!m.modes.plane || m.airHub < 5) return null;
+      var n = airInfo(state).hubs5, T = n + 1;
+      return { kind: 'build', title: 'Another hub: ' + T + ' airports with 5+ routes', desc: 'Have ' + T + ' airports each served by 5 or more plane lines (' + n + ' now).', target: T, reward: round5k(base * 2) };
+    },
+    worldhub: function (state, m, base) {
+      if (!m.modes.plane) return null;
+      var w = airInfo(state).worldHub; if (w.n >= 6) return null;
+      var T = Math.max(2, w.n + 1);
+      return { kind: 'build', title: 'World hub: one airport with routes to ' + T + ' continents', desc: 'One airport with flights to ' + T + ' continents (the airport\'s own continent counts). Best now: ' + (w.name || 'none') + ', ' + w.n + '.', target: T, reward: round5k(base * 2.5) };
+    },
+    roundworld: function (state, m, base) {
+      if (!m.modes.plane) return null;
+      var r = roundGap(state); if (r.gap <= ROUND_GAP) return null;
+      return { kind: 'build', title: 'Round the world by air', desc: 'Have airports in one network (flights, and ground lines between them, changes fine) spread all the way around the globe, with no gap of more than ' + ROUND_GAP + '° of longitude between them. Biggest gap now: ' + Math.round(r.gap) + '°' + (r.between ? ' (' + r.between + ')' : '') + '.', target: 1, reward: round5k(base * 5) };
+    },
+    airrail: function (state, m, base) {
+      if (!m.modes.plane) return null;
+      var n = airInfo(state).linked, T = n + 1;
+      if (T > airInfo(state).airports.length) return null;
+      return { kind: 'build', title: 'Airport links: ' + T + ' airports with 2+ ground lines', desc: 'Have ' + T + ' airports each served by at least 2 ground lines (metro, rail, tram, light rail, bus or coach) stopping within ' + (AIR_LINK_M / 1000) + ' km (' + n + ' now).', target: T, reward: round5k(base * 1.8) };
+    },
+    domestic: function (state, m, base) {
+      if (!m.modes.plane) return null;
+      var d = airInfo(state).domestic, T = Math.max(3, d.n + 1);
+      if (T > 10) return null;
+      return { kind: 'build', title: 'Domestic network: ' + T + ' airports in one country', desc: 'Have ' + T + ' airports in one country joined by domestic flights (both ends in that country, changes fine). Best now: ' + (d.cc ? d.n + ' in ' + d.cc : 'none') + '.', target: T, reward: round5k(base * 2) };
+    },
+    islandair: function (state, m, base) {
+      if (!m.modes.plane) return null;
+      var i = islandsServed(state); if (!i.missing.length) return null;
+      var T = i.served.length + 1;
+      return { kind: 'build', title: 'Island hopper: fly to ' + T + (T === 1 ? ' island' : ' islands'), desc: 'Fly to ' + T + (T === 1 ? ' island' : ' islands') + ' (' + i.served.length + ' now' + (i.served.length ? ': ' + i.served.join(', ') : '') + '). Some near your airports: ' + i.missing.slice(0, 5).join(', ') + '.', target: T, reward: round5k(base * 2) };
     }
   };
   function num(v) { return Math.round(v).toLocaleString('en-GB'); }
@@ -718,6 +765,14 @@
       case 'upgrade': f = m.upgraded / g.target; text = m.upgraded + ' of ' + g.target + ' lines'; break;
       case 'landmarks': f = m.lmServed / g.target; text = m.lmServed + ' of ' + g.target + ' landmarks'; break;
       case 'lean': f = Math.min(1, m.minLoad / g.target); text = 'Emptiest line: ' + Math.round(m.minLoad * 100) + '% full (goal 25%)'; break;
+      case 'busyair': { var bs = busyServed(state); f = bs.served.length / g.target; text = bs.served.length + ' of ' + g.target + (bs.served.length ? ' (' + bs.served.join(', ') + ')' : ''); break; }
+      case 'aircountries': { var ac = airInfo(state).ccs.length; f = ac / g.target; text = ac + ' of ' + g.target + ' countries'; break; }
+      case 'airhub2': { var h5 = airInfo(state).hubs5; f = h5 / g.target; text = h5 + ' of ' + g.target + ' airports with 5+ routes'; break; }
+      case 'worldhub': { var wh = airInfo(state).worldHub; f = wh.n / g.target; text = 'Best: ' + (wh.name || 'none') + ', ' + wh.n + ' of ' + g.target + ' continents'; break; }
+      case 'roundworld': { var rg = roundGap(state); f = Math.max(0, Math.min(1, (360 - rg.gap) / (360 - ROUND_GAP))); text = rg.gap <= ROUND_GAP ? 'All the way round!' : 'Biggest gap: ' + Math.round(rg.gap) + '°' + (rg.between ? ' (' + rg.between + ')' : '') + ', needs ' + ROUND_GAP + '° or less'; break; }
+      case 'airrail': { var ar = airInfo(state).linked; f = ar / g.target; text = ar + ' of ' + g.target + ' airports'; break; }
+      case 'domestic': { var dm = airInfo(state).domestic; f = dm.n / g.target; text = 'Best: ' + dm.n + (dm.cc ? ' in ' + dm.cc : '') + ' of ' + g.target; break; }
+      case 'islandair': { var il = islandsServed(state); f = il.served.length / g.target; text = il.served.length + ' of ' + g.target + (il.served.length ? ' (' + il.served.join(', ') + ')' : ''); break; }
       case 'corridor': { var cl = corridorLegs(state, g.towns); f = cl / g.target; text = cl + ' of ' + g.target + ' legs joined' + (cl < g.target ? ' · next: ' + g.towns[firstOpenLeg(state, g.towns)].n + ' → ' + g.towns[firstOpenLeg(state, g.towns) + 1].n : ''); break; }
       case 'capitalsair': { var cj3 = capitalsJoined(state, true); f = cj3.best / g.target; text = cj3.best + ' of ' + g.target + (cj3.bestNames.length ? ' (' + cj3.bestNames.join(', ') + ')' : ''); break; }
       case 'capitals': { var cj2 = capitalsJoined(state, false); f = cj2.best / g.target; text = cj2.best + ' of ' + g.target + (cj2.bestNames.length ? ' (' + cj2.bestNames.join(', ') + ')' : ''); break; }
@@ -823,10 +878,10 @@
     return added;
   }
   /* v104: goals that send you somewhere on the map come up 3x as often, number goals (save, earn, carry X) a third as often */
-  var PLACE_GOALS = { corridor: 1, capitals: 1, capitalsair: 1, spot: 1, landmark: 1, landmarks: 1, quickplace: 1, places: 1, countries: 1, crossborder: 1, continents: 1, longflight: 1 };
+  var PLACE_GOALS = { corridor: 1, capitals: 1, capitalsair: 1, busyair: 1, aircountries: 1, worldhub: 1, roundworld: 1, domestic: 1, islandair: 1, spot: 1, landmark: 1, landmarks: 1, quickplace: 1, places: 1, countries: 1, crossborder: 1, continents: 1, longflight: 1 };
   function goalWeight(k) { return PLACE_GOALS[k] ? 3 : kindOf(k) === 'numbers' ? 0.33 : 1; }
   function remember(G, key) { if (!G.recent) G.recent = []; G.recent.unshift(key); if (G.recent.length > 12) G.recent.length = 12; }
-  function kindOf(key) { return { linelen: 'build', places: 'build', countries: 'build', lines: 'build', modeline: 'build', pax: 'numbers', dailyriders: 'numbers', profit: 'numbers', balance: 'numbers', spot: 'contract', ridersoon: 'contract', busonly: 'challenge', allprofit: 'challenge', airline: 'challenge', starline: 'challenge', hub: 'build', fleet: 'numbers', stops: 'build', modemix: 'build', longstops: 'build', crossborder: 'build', modekm: 'build', namer: 'build', reachpop: 'numbers', reachjobs: 'numbers', busyline: 'numbers', waiting: 'challenge', quickbal: 'contract', quickprofit: 'contract', quickstops: 'contract', loop: 'build', modehub: 'build', continents: 'build', airhub: 'build', modefleet: 'numbers', moderiders: 'numbers', modecount: 'build', groundkm: 'build', netmodes: 'build', longflight: 'build', rescue: 'contract', quickplace: 'contract', landmark: 'build', realnames: 'build', walklinks: 'build', upgrade: 'build', landmarks: 'build', lean: 'challenge', corridor: 'build', capitals: 'build', capitalsair: 'build' }[key]; }
+  function kindOf(key) { return { linelen: 'build', places: 'build', countries: 'build', lines: 'build', modeline: 'build', pax: 'numbers', dailyriders: 'numbers', profit: 'numbers', balance: 'numbers', spot: 'contract', ridersoon: 'contract', busonly: 'challenge', allprofit: 'challenge', airline: 'challenge', starline: 'challenge', hub: 'build', fleet: 'numbers', stops: 'build', modemix: 'build', longstops: 'build', crossborder: 'build', modekm: 'build', namer: 'build', reachpop: 'numbers', reachjobs: 'numbers', busyline: 'numbers', waiting: 'challenge', quickbal: 'contract', quickprofit: 'contract', quickstops: 'contract', loop: 'build', modehub: 'build', continents: 'build', airhub: 'build', modefleet: 'numbers', moderiders: 'numbers', modecount: 'build', groundkm: 'build', netmodes: 'build', longflight: 'build', rescue: 'contract', quickplace: 'contract', landmark: 'build', realnames: 'build', walklinks: 'build', upgrade: 'build', landmarks: 'build', lean: 'challenge', corridor: 'build', capitals: 'build', capitalsair: 'build', busyair: 'build', aircountries: 'build', airhub2: 'build', worldhub: 'build', roundworld: 'build', airrail: 'build', domestic: 'build', islandair: 'build' }[key]; }
 
   /* Drop a goal you do not want, free. A different one takes its place. */
   function skip(state, id) {
@@ -860,7 +915,7 @@
         G.missed.unshift({ title: g.title, day: state.day });
         if (G.missed.length > 25) G.missed.pop();
         out.push({ type: 'goalExpired', goal: g });
-      } else if (g.deadline === undefined && g.start !== undefined && state.day - g.start >= (g.key === 'corridor' || g.key === 'capitals' || g.key === 'capitalsair' ? 2 * RETIRE_DAYS : RETIRE_DAYS)) {   // v106: corridors and capitals get 180 days
+      } else if (g.deadline === undefined && g.start !== undefined && state.day - g.start >= (LONG_GOALS[g.key] ? 2 * RETIRE_DAYS : RETIRE_DAYS)) {   // v106: corridors and capitals get 180 days
         // v102: open-ended goals that sat unfinished for 90 days are retired, no penalty, so they don't block a slot for ever
         G.retired = (G.retired || 0) + 1; remember(G, g.key);
         out.push({ type: 'goalRetired', goal: g });
@@ -913,6 +968,7 @@
   oneAch('far', 'fly5000', '🌐', 'Long haul', 'A flight of 5,000 km', function (state, m) { return (m.kmMode.plane || 0) >= 5000; });
   oneAch('far', 'fly10000', '🌏', 'Ultra long haul', 'A flight of 10,000 km', function (state, m) { return (m.kmMode.plane || 0) >= 10000; });
   // ---- v83: more badges ----
+  oneAch('far', 'roundworld', '🌍', 'Round the world', 'Airports in one network all the way round the globe, no gap over 60°', function (state) { return roundGap(state).gap <= ROUND_GAP; });   // v109
   oneAch('far', 'fly14000', '🛰', 'Longest flight', 'A flight of 14,000 km, like Singapore to New York', function (state, m) { return (m.kmMode.plane || 0) >= 14000; });
   oneAch('far', 'ground500', '🚄', 'Cross-country', 'A ground line 500 km long', function (state, m) { return m.maxLineKmGround >= 500; });
   tierAch('gkm', '🛤', [[1000, 'Thousand kilometres', '1,000 km of routes on the ground'], [5000, 'Five thousand kilometres'], [10000, 'Ten thousand kilometres']], function (state, m) { return m.groundKm; });
@@ -999,7 +1055,9 @@
     PLACES = list && list.length ? list : null; PLACE_BY_NAME = {};
     (PLACES || []).forEach(function (P) { var k = normName(P.n); (PLACE_BY_NAME[k] = PLACE_BY_NAME[k] || []).push(P); });
     markSatellites();
+    if (project) PROJECT = project;
     setCapitals(project);
+    AIR_PTS = null;
   }
   /* v106: national capitals, matched by name in the GeoNames places; the few under 15,000 people are placed from these coordinates */
   var CAPITALS = { AL: 'Tirana', AD: 'Andorra la Vella', AT: 'Vienna', BY: 'Minsk', BE: 'Brussels', BA: 'Sarajevo', BG: 'Sofia', HR: 'Zagreb', CY: 'Nicosia', CZ: 'Prague', DK: 'Copenhagen', EE: 'Tallinn', FI: 'Helsinki', FR: 'Paris', DE: 'Berlin', GR: 'Athens', HU: 'Budapest', IS: 'Reykjavík', IE: 'Dublin', IT: 'Rome', XK: 'Pristina', LV: 'Riga', LT: 'Vilnius', LU: 'Luxembourg', MT: 'Valletta', MD: 'Chisinau', MC: 'Monaco', ME: 'Podgorica', NL: 'Amsterdam', MK: 'Skopje', NO: 'Oslo', PL: 'Warsaw', PT: 'Lisbon', RO: 'Bucharest', RU: 'Moscow', SM: 'San Marino', RS: 'Belgrade', SK: 'Bratislava', SI: 'Ljubljana', ES: 'Madrid', SE: 'Stockholm', CH: 'Bern', UA: 'Kyiv', GB: 'London', TR: 'Ankara', GE: 'Tbilisi', AM: 'Yerevan', AZ: 'Baku', MA: 'Rabat', DZ: 'Algiers', TN: 'Tunis', LY: 'Tripoli', EG: 'Cairo', IL: 'Jerusalem', JO: 'Amman', LB: 'Beirut', SY: 'Damascus', US: 'Washington', CA: 'Ottawa', MX: 'Mexico City', AU: 'Canberra', NZ: 'Wellington', JP: 'Tokyo', CN: 'Beijing', KR: 'Seoul', IN: 'New Delhi', BR: 'Brasília', AR: 'Buenos Aires', CL: 'Santiago', PE: 'Lima', CO: 'Bogotá', ZA: 'Pretoria', KE: 'Nairobi', NG: 'Abuja', TH: 'Bangkok', VN: 'Hanoi', ID: 'Jakarta', PH: 'Manila', MY: 'Kuala Lumpur', SG: 'Singapore', SA: 'Riyadh', AE: 'Abu Dhabi', QA: 'Doha', IR: 'Tehran', PK: 'Islamabad', KZ: 'Astana' };
@@ -1042,6 +1100,109 @@
   }
   /* v106: corridors */
   var CORRIDOR_M = 3000;
+  /* ---------- v109: flight goals ----------
+     Airports are stops on working plane lines. A listed airport counts when a stop's ICAO or IATA code matches, or it is within 15 km. */
+  var PROJECT = null, AIR_PTS = null, AIR_MATCH_M = 15000, AIR_LINK_M = 1500, ROUND_GAP = 60;
+  // the 20 busiest airports by passengers in 2025 (ACI World figures as reported by CNN, WorldAtlas and others, April 2026)
+  var BUSY_AIRPORTS = [['KATL', 'ATL', 'Atlanta', 33.6407, -84.4277], ['OMDB', 'DXB', 'Dubai', 25.2532, 55.3657], ['RJTT', 'HND', 'Tokyo Haneda', 35.5494, 139.7798], ['KDFW', 'DFW', 'Dallas/Fort Worth', 32.8998, -97.0403],
+    ['ZSPD', 'PVG', 'Shanghai Pudong', 31.1443, 121.8083], ['KORD', 'ORD', 'Chicago O\'Hare', 41.9742, -87.9073], ['EGLL', 'LHR', 'London Heathrow', 51.47, -0.4543], ['LTFM', 'IST', 'Istanbul', 41.2753, 28.7519],
+    ['ZGGG', 'CAN', 'Guangzhou', 23.3924, 113.2988], ['KDEN', 'DEN', 'Denver', 39.8561, -104.6737], ['VIDP', 'DEL', 'Delhi', 28.5562, 77.1], ['RKSI', 'ICN', 'Seoul Incheon', 37.4602, 126.4407],
+    ['KLAX', 'LAX', 'Los Angeles', 33.9416, -118.4085], ['LFPG', 'CDG', 'Paris CDG', 49.0097, 2.5479], ['ZBAA', 'PEK', 'Beijing Capital', 40.0799, 116.6031], ['WSSS', 'SIN', 'Singapore', 1.3644, 103.9915],
+    ['EHAM', 'AMS', 'Amsterdam', 52.3105, 4.7683], ['LEMD', 'MAD', 'Madrid', 40.4983, -3.5676], ['ZGSZ', 'SZX', 'Shenzhen', 22.6393, 113.8107], ['WMKK', 'KUL', 'Kuala Lumpur', 2.7456, 101.7099]];
+  // islands with airports: [island, ICAO, IATA, lat, lng]; an island with several airports is listed once per airport
+  var ISLANDS = [['Mallorca', 'LEPA', 'PMI', 39.5517, 2.7388], ['Ibiza', 'LEIB', 'IBZ', 38.8729, 1.3731], ['Menorca', 'LEMH', 'MAH', 39.8626, 4.2186], ['Tenerife', 'GCTS', 'TFS', 28.0445, -16.5725], ['Tenerife', 'GCXO', 'TFN', 28.4827, -16.3415],
+    ['Gran Canaria', 'GCLP', 'LPA', 27.9319, -15.3866], ['Lanzarote', 'GCRR', 'ACE', 28.9455, -13.6052], ['Fuerteventura', 'GCFV', 'FUE', 28.4527, -13.8638], ['Madeira', 'LPMA', 'FNC', 32.6979, -16.7745], ['São Miguel (Azores)', 'LPPD', 'PDL', 37.7412, -25.6979],
+    ['Terceira (Azores)', 'LPLA', 'TER', 38.7618, -27.0908], ['Malta', 'LMML', 'MLA', 35.8575, 14.4775], ['Corsica', 'LFKJ', 'AJA', 41.9236, 8.8029], ['Corsica', 'LFKB', 'BIA', 42.5527, 9.4837], ['Sardinia', 'LIEE', 'CAG', 39.2515, 9.0543],
+    ['Sardinia', 'LIEO', 'OLB', 40.8987, 9.5176], ['Sicily', 'LICJ', 'PMO', 38.176, 13.091], ['Sicily', 'LICC', 'CTA', 37.4668, 15.0664], ['Crete', 'LGIR', 'HER', 35.3397, 25.1803], ['Crete', 'LGSA', 'CHQ', 35.5317, 24.1497],
+    ['Rhodes', 'LGRP', 'RHO', 36.4054, 28.0862], ['Corfu', 'LGKR', 'CFU', 39.6019, 19.9117], ['Santorini', 'LGSR', 'JTR', 36.3992, 25.4793], ['Mykonos', 'LGMK', 'JMK', 37.4351, 25.3481], ['Cyprus', 'LCLK', 'LCA', 34.8751, 33.6249],
+    ['Cyprus', 'LCPH', 'PFO', 34.718, 32.4857], ['Iceland', 'BIKF', 'KEF', 63.985, -22.6056], ['Isle of Man', 'EGNS', 'IOM', 54.0833, -4.6239], ['Jersey', 'EGJJ', 'JER', 49.2079, -2.1955], ['Guernsey', 'EGJB', 'GCI', 49.435, -2.602],
+    ['Faroe Islands', 'EKVG', 'FAE', 62.0636, -7.2772], ['Shetland', 'EGPB', 'LSI', 59.8789, -1.2956], ['Orkney', 'EGPA', 'KOI', 58.9578, -2.905], ['Gotland', 'ESSV', 'VBY', 57.6628, 18.3462], ['Bornholm', 'EKRN', 'RNN', 55.0633, 14.7596],
+    ['Oahu (Hawaii)', 'PHNL', 'HNL', 21.3187, -157.9225], ['Bali', 'WADD', 'DPS', -8.7482, 115.1675], ['Mauritius', 'FIMP', 'MRU', -20.4302, 57.6836]];
+  function airPts() {
+    if (AIR_PTS || !PROJECT) return AIR_PTS || { busy: [], islands: [] };
+    function pt(a, i) { var q = PROJECT(a[i], a[i + 1]); return { x: q.x, y: q.y }; }
+    AIR_PTS = { busy: BUSY_AIRPORTS.map(function (a) { return pt(a, 3); }), islands: ISLANDS.map(function (a) { return pt(a, 3); }) };
+    return AIR_PTS;
+  }
+  function airInfo(state) {   // airports and the numbers the flight goals use
+    var sMap = S.stationMap(state), ap = {}, ground = [], ccs = {};
+    working(state).forEach(function (L) {
+      if (L.vehicles <= 0) return;
+      if (S.MODES[L.mode].straight) L.stations.forEach(function (id) { var s0 = sMap.get(id); if (!s0) return; var a = ap[id] = ap[id] || { s: s0, lines: [] }; a.lines.push(L); });
+      else ground.push(L);
+    });
+    var airports = Object.keys(ap).map(function (k) { return ap[k]; });
+    airports.forEach(function (a) { if (a.s.cc) ccs[a.s.cc] = 1; });
+    var hubs5 = airports.filter(function (a) { return a.lines.length >= 5; }).length;
+    var wh = { n: 0, name: '' };
+    airports.forEach(function (a) {
+      var cs = {};
+      a.lines.forEach(function (L) { L.stations.forEach(function (id) { var o = sMap.get(id); if (o && o.cc && CONTINENT[o.cc]) cs[CONTINENT[o.cc]] = 1; }); });
+      var n = Object.keys(cs).length; if (n > wh.n) wh = { n: n, name: a.s.name };
+    });
+    var linked = 0;
+    airports.forEach(function (a) {
+      var ls = 0;
+      ground.forEach(function (L) { if (L.stations.some(function (id) { var o = sMap.get(id); return o && distM(state, o, a.s) <= AIR_LINK_M; })) ls++; });
+      if (ls >= 2) linked++;
+    });
+    var par = {};   // domestic flights: airports of one country joined by flights inside it
+    function f(x) { while (par[x] !== x) x = par[x] = par[par[x]]; return x; }
+    airports.forEach(function (a) { par[a.s.id] = a.s.id; });
+    working(state).forEach(function (L) {
+      if (L.vehicles <= 0 || !S.MODES[L.mode].straight) return;
+      var cc = null, same = L.stations.every(function (id) { var o = sMap.get(id); if (!o || !o.cc) return false; cc = cc || o.cc; return o.cc === cc; });
+      if (same) for (var i = 1; i < L.stations.length; i++) if (par[L.stations[i]] !== undefined && par[L.stations[0]] !== undefined) par[f(L.stations[i])] = f(L.stations[0]);
+    });
+    var comp = {}, dom = { n: 0, cc: '' };
+    airports.forEach(function (a) { var r = f(a.s.id); (comp[r] = comp[r] || []).push(a); });
+    Object.keys(comp).forEach(function (r) { var c = comp[r]; if (c.length > dom.n && c.length >= 2) dom = { n: c.length, cc: c[0].s.country || c[0].s.cc }; });
+    return { airports: airports, ccs: Object.keys(ccs), hubs5: hubs5, worldHub: wh, linked: linked, domestic: dom };
+  }
+  function matchList(state, list, pts) {   // -> indexes of the list served by an airport of yours
+    var air = airInfo(state).airports, out = [];
+    list.forEach(function (a, i) {
+      var hit = air.some(function (q) {
+        var s0 = q.s;
+        var ci = list === ISLANDS ? 1 : 0;   // ICAO at ci, IATA at ci + 1
+        if ((s0.icao && s0.icao === a[ci]) || (s0.iata && s0.iata === a[ci + 1])) return true;
+        var p = pts[i]; return p && Math.abs(s0.x - p.x) < 4000 && Math.abs(s0.y - p.y) < 4000 && distM(state, s0, p) <= AIR_MATCH_M;
+      });
+      if (hit) out.push(i);
+    });
+    return out;
+  }
+  function busyServed(state) {
+    var idx = matchList(state, BUSY_AIRPORTS, airPts().busy), served = idx.map(function (i) { return BUSY_AIRPORTS[i][2]; });
+    return { served: served, missing: BUSY_AIRPORTS.filter(function (a, i) { return idx.indexOf(i) < 0; }).map(function (a) { return a[2]; }) };
+  }
+  function islandsServed(state) {
+    var idx = matchList(state, ISLANDS, airPts().islands), served = {}, pts = airPts().islands, air = airInfo(state).airports;
+    idx.forEach(function (i) { served[ISLANDS[i][0]] = 1; });
+    var miss = {};
+    ISLANDS.forEach(function (a, i) {
+      if (served[a[0]] || !pts[i]) return;
+      var d = Infinity; air.forEach(function (q) { d = Math.min(d, distM(state, q.s, pts[i])); });
+      if (miss[a[0]] === undefined || d < miss[a[0]]) miss[a[0]] = d;
+    });
+    return { served: Object.keys(served), missing: Object.keys(miss).sort(function (a, b) { return miss[a] - miss[b]; }) };
+  }
+  function lngOf(state, s0) { var cx = (state.center.lng + 180) / 360 * state.wsz; return ((s0.x + cx) / state.wsz) * 360 - 180; }
+  function roundGap(state) {   // the smallest "biggest longitude gap" over your networks (any way) that have airports
+    var g = netGroups(state), by = {}, air = airInfo(state).airports, best = { gap: 360, between: '' };
+    if (!state.center || !state.wsz) return best;
+    air.forEach(function (a) { var k = g(a.s.id); if (k !== null) (by[k] = by[k] || []).push({ lng: lngOf(state, a.s), name: a.s.name }); });
+    Object.keys(by).forEach(function (k) {
+      var l = by[k].sort(function (a, b) { return a.lng - b.lng; }); if (l.length < 2) return;
+      var gap = 0, between = '';
+      for (var i = 0; i < l.length; i++) {
+        var a = l[i], b = l[(i + 1) % l.length], d = i === l.length - 1 ? b.lng + 360 - a.lng : b.lng - a.lng;
+        if (d > gap) { gap = d; between = a.name + ' – ' + b.name; }
+      }
+      if (gap < best.gap) best = { gap: gap, between: between };
+    });
+    return best;
+  }
   function makeCorridor(state) {
     if (!PLACES) return null;
     var T = servedTowns(state), RT = realTowns(state, T), keys = Object.keys(RT);
