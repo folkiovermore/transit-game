@@ -166,11 +166,12 @@
   var STOP_TAGS = {
     bus: { r: 120, q: ['node["highway"="bus_stop"]["name"]', 'nwr["amenity"="bus_station"]["name"]'] },
     coach: { r: 300, q: ['nwr["amenity"="bus_station"]["name"]', 'node["highway"="bus_stop"]["name"]'] },
-    tram: { r: 150, q: ['node["railway"="tram_stop"]["name"]', 'node["public_transport"="stop_position"]["tram"="yes"]["name"]'] },
-    lightrail: { r: 300, q: ['node["railway"~"^(station|halt|tram_stop)$"]["name"]'] },
-    metro: { r: 300, q: ['node["station"="subway"]["name"]', 'node["railway"="station"]["name"]'] },
-    rail: { r: 350, q: ['node["railway"~"^(station|halt)$"]["name"]'] },
-    intercity: { r: 500, q: ['node["railway"="station"]["name"]'] },
+    // v90: stations are often drawn as areas (ways) rather than points, and some only carry public_transport=station (for example Rivas Vaciamadrid on Madrid's line 9), so look for both
+    tram: { r: 150, q: ['node["railway"="tram_stop"]["name"]', 'node["public_transport"="stop_position"]["tram"="yes"]["name"]', 'nwr["public_transport"="station"]["tram"="yes"]["name"]'] },
+    lightrail: { r: 300, q: ['nwr["railway"~"^(station|halt|tram_stop)$"]["name"]', 'nwr["public_transport"="station"]["name"]', 'node["public_transport"="stop_position"]["light_rail"="yes"]["name"]'] },
+    metro: { r: 300, q: ['nwr["station"="subway"]["name"]', 'nwr["railway"~"^(station|halt)$"]["name"]', 'nwr["public_transport"="station"]["name"]', 'node["public_transport"="stop_position"]["subway"="yes"]["name"]', 'node["railway"="stop"]["name"]'] },
+    rail: { r: 350, q: ['nwr["railway"~"^(station|halt)$"]["name"]', 'nwr["public_transport"="station"]["train"="yes"]["name"]', 'node["railway"="stop"]["name"]'] },
+    intercity: { r: 500, q: ['nwr["railway"="station"]["name"]', 'nwr["public_transport"="station"]["train"="yes"]["name"]'] },
     ferry: { r: 600, q: ['nwr["amenity"="ferry_terminal"]["name"]', 'node["public_transport"="stop_position"]["ferry"="yes"]["name"]'] },
     plane: { r: 15000, q: ['nwr["aeroway"="aerodrome"]["iata"]["name"]'] },
     any: { r: 150, q: ['node["railway"~"^(station|halt|tram_stop)$"]["name"]', 'node["highway"="bus_stop"]["name"]', 'nwr["amenity"="ferry_terminal"]["name"]'] }

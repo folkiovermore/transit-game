@@ -1895,7 +1895,7 @@
     state.blocks.forEach(function (b) { if (Math.hypot(b.x - s.x, b.y - s.y) <= r) { pop += b.pop; jobs += b.jobs; } });
     var waiting = state.stats && state.stats.waiting[s.id] || 0;
     var h = head(esc(s.name), serving.length ? 'Served by ' + serving.length + (serving.length > 1 ? ' lines' : ' line') : 'No lines yet');
-    h += '<div class="chips">' + serving.map(function (L) { return '<span class="chip"><span class="dot" style="background:' + L.color + '"></span>' + lineName(L) + '</span>'; }).join('') + '</div>';
+    h += '<div class="chips">' + serving.map(function (L) { return '<button type="button" class="chip chipbtn" data-act="gotoline" data-id="' + L.id + '"><span class="dot" style="background:' + L.color + '"></span>' + lineName(L) + ' ›</button>'; }).join('') + '</div>';   // v89: tap a line to open it
     if (serving.length) {
       h += '<div class="rmlines">' + serving.map(function (L) {
         var can = S.isLoop(L) ? S.stopCount(L) > 3 : L.stations.length > 2;
