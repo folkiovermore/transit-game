@@ -2,7 +2,7 @@
 
 A Mini Metro style public transport game on a real OpenStreetMap map, anywhere in the world. You build the whole network yourself: connect where people live to where they work, keep your balance above zero, and watch the cities grow around your lines. You can connect the whole world if you can afford it.
 
-Personal project, single player, not advertised. Plain HTML, CSS and JavaScript, no build step. Current version: **v91** (`CACHE` in `sw.js` is `transit-game-v91`).
+Personal project, single player, not advertised. Plain HTML, CSS and JavaScript, no build step. Current version: **v92** (`CACHE` in `sw.js` is `transit-game-v92`).
 
 - Repo: github.com/folkiovermore/transit-game (Monika uploads the files herself from a zip; her GitHub is not linked to Claude).
 - Hosted on GitHub Pages, installable as an app (PWA), online only.
@@ -39,7 +39,7 @@ Personal project, single player, not advertised. Plain HTML, CSS and JavaScript,
 - **Rename / Colour / Reverse / Delete** in the line panel. Empty name = automatic name.
 - **Stations:** tap a station to open its lines (tap a line chip, v89), rename it, use the real stop there, remove it from a line, or delete it once no line uses it. The Station tool places stand-alone stations.
 - **Follow a passenger:** tap a stop with a working line > Follow a passenger. See below.
-- **Cities:** Stats > Cities, or the city link in a stop's panel.
+- **Cities:** Lines button > Cities tab (v92), Stats > Cities, or the city link in a stop's panel.
 - **Undo:** the ↶ Undo button that appears bottom left after a change (9 s), Menu > Undo, or Ctrl+Z on a computer.
 - **Find a place:** magnifier next to the speed buttons. Show on map, or Add as stop while editing a line.
 - **Demand** shows homes (orange) and jobs (blue) as a heat map, with a legend.
@@ -167,4 +167,4 @@ A single-file copy is published as an artifact for quick checks. It can't reach 
 
 ## Version history (short)
 
-- v41 air demand · v43 4x faster calculation · v47–v48 smaller squares, network pauses · v49 150 vehicles per line · v50–v52 growth ceiling and scale back · v53 live loading readout · v54 longer time limits · v55 centre of each stop first · v56 quarters saved as they finish · v57 busy-area goal within 50 km · v58–v59, v70 catchments · v60 full stop list · v61–v62, v79, v81 more servers and continent servers · v63 phone storage fix, faster gravity · v64 40-character line names · v65 loops · v66 12 more goal types · v67 walking interchanges · v68 vehicle types · v69 achievements · v71 airport reach for flights only · v72 naming goal checks at once · v73 real stops, landmarks · v74 real stops for all stops, ferry shore check · v75 background calculation, landmark events · v76 find a place · v77 no colour clashes · v78 server error pages · v80 per-server readout · v82 smaller saves · v83 more goals and badges · v84 automatic line names · v85 branches · v86 follow a passenger, city pages, undo · v87 airport code retry · v88 follow a passenger from airports · v89 line chips in the stop panel open the line · v90 more real stations found · v91 towns looked up for all stops
+- v41 air demand · v43 4x faster calculation · v47–v48 smaller squares, network pauses · v49 150 vehicles per line · v50–v52 growth ceiling and scale back · v53 live loading readout · v54 longer time limits · v55 centre of each stop first · v56 quarters saved as they finish · v57 busy-area goal within 50 km · v58–v59, v70 catchments · v60 full stop list · v61–v62, v79, v81 more servers and continent servers · v63 phone storage fix, faster gravity · v64 40-character line names · v65 loops · v66 12 more goal types · v67 walking interchanges · v68 vehicle types · v69 achievements · v71 airport reach for flights only · v72 naming goal checks at once · v73 real stops, landmarks · v74 real stops for all stops, ferry shore check · v75 background calculation, landmark events · v76 find a place · v77 no colour clashes · v78 server error pages · v80 per-server readout · v82 smaller saves · v83 more goals and badges · v84 automatic line names · v85 branches · v86 follow a passenger, city pages, undo · v87 airport code retry · v88 follow a passenger from airports · v89 line chips in the stop panel open the line · v90 more real stations found · v91 towns looked up for all stops · v92 Lines/Cities tabs
