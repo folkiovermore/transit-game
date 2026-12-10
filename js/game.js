@@ -1240,6 +1240,7 @@
     var h = head(flagOf(c.cc) + ' ' + esc(c.town), esc(c.country || '') + ' · council mood ' + moodFace(mood) + ' ' + mood + '/100', 'cities');
     var myReq = ((state.req && state.req.active) || []).filter(function (r) { return r.city === c.key; });
     if (myReq.length) h += '<p class="small">🏛 <b>' + reqTitle(myReq[0]) + '</b> <a href="#" data-act="reqshow" data-id="' + myReq[0].id + '">Show on map</a> · <a href="#" data-act="goals">all requests</a></p>';
+    var myHist = ((state.req && state.req.hist) || []).filter(function (r) { return r.city === c.key; });
     h += '<div class="stats"><div><b>' + num(c.pop) + '</b><span>residents near your stops</span></div><div><b>' + num(c.jobs) + '</b><span>jobs near your stops</span></div>' +
       '<div><b>' + num(c.from) + '</b><span>trips by people living here</span></div><div><b>' + num(c.to) + '</b><span>trips coming here</span></div>' +
       '<div><b>' + c.stops.length + '</b><span>stops</span></div><div><b>' + num(c.wait) + '</b><span>left behind / day</span></div></div>';
@@ -1259,6 +1260,7 @@
       for (var i = 0; i < c.stops.length; i++) { var s0 = c.stops[i]; if (Math.hypot(l.x - s0.x, l.y - s0.y) * S.mScale(state, s0.y) <= 400) { lms.push(d.icon + ' ' + esc(l.name)); break; } }
     });
     if (lms.length) h += '<p class="muted small"><b>Landmarks served (' + lms.length + ')</b>: ' + lms.slice(0, 12).join(' · ') + (lms.length > 12 ? ' and ' + (lms.length - 12) + ' more' : '') + '</p>';
+    h += reqHistHtml(myHist, 20, false);
     h += '<div class="btnrow"><button type="button" class="btn primary" data-act="cityshow">Show on map</button></div>';
     return h;
   }
@@ -1731,7 +1733,18 @@
         '<span class="lrow muted small"><span>' + esc(p.text) + '</span><span class="grow"></span><span>' + left + ' days left</span></span>' +
         '<span class="lrow"><button type="button" class="btn small" data-act="reqshow" data-id="' + r.id + '">Show on map</button><span class="grow"></span><button type="button" class="btn small" data-act="reqdecline" data-id="' + r.id + '">Decline</button></span></div>';
     });
-    if (R.done || R.missed) h += '<div class="muted small">' + R.done + ' done · ' + R.missed + ' missed. Done: +15 town mood, missed: −10, declined: −5.</div>';
+    if (R.done || R.missed || R.declined) h += '<div class="muted small">' + R.done + ' done · ' + R.missed + ' missed' + (R.declined ? ' · ' + R.declined + ' declined' : '') + '. Done: +15 town mood, missed: −10, declined: −5.</div>';
+    h += reqHistHtml(R.hist || [], ui.reqHistAll ? 60 : 5, true);
+    return h;
+  }
+  function reqHistHtml(list, max, more) {   // v94: past requests
+    if (!list.length) return '';
+    var icon = { done: '✅', missed: '❌', declined: '➖' };
+    var h = '<div class="muted small" style="margin-top:8px"><b>Past requests</b></div><div class="reqhist">' + list.slice(0, max).map(function (r) {
+      var what = r.type === 'area' ? 'A stop for ' + esc(r.place || 'a neighbourhood') : esc(r.place || 'A town nearby') + ' → ' + esc(r.town);
+      return '<div class="reqrow"><span>' + icon[r.result] + '</span><span class="cname"><b>' + what + '</b><span class="muted small">' + flagOf(r.cc) + ' ' + esc(r.town) + ' · ' + (r.result === 'done' ? 'connected' : r.result) + ' on day ' + r.day + ' (asked day ' + r.start + ')</span></span>' + (r.result === 'done' ? '<span class="pos small">+' + fmt(r.reward) + '</span>' : '') + '</div>';
+    }).join('') + '</div>';
+    if (more && list.length > max) h += '<a href="#" class="small" data-act="reqhistall">Show all ' + list.length + '</a>';
     return h;
   }
   function pumpReqNames() {   // the marker's place name (suburb, village or town) from OpenStreetMap
@@ -2129,6 +2142,7 @@
       case 'gostop': { var gs = S.stationMap(state).get(id); if (gs) { selectStation(id); fitGame([gs, { x: gs.x + 40, y: gs.y + 40 }, { x: gs.x - 40, y: gs.y - 40 }], true); } break; }
       case 'cityof': { var cs = S.stationMap(state).get(id); if (cs) { ui.cityKey = cityKey(cs); ui.sheet = 'city'; renderSheet(); } break; }
       case 'undo': doUndo(); break;
+      case 'reqhistall': ui.reqHistAll = true; renderSheet(); break;
       case 'goals': ui.sheet = 'goals'; ui.goalTab = 'goals'; renderSheet(); renderDock(); break;
       case 'reqshow': { var rq2 = ((state.req && state.req.active) || []).filter(function (q) { return q.id === id; })[0]; if (rq2) { var rp = rq2.r / S.mScale(state, rq2.spot.y) * 2.5, ns = []; state.stations.forEach(function (s0) { if (s0.town === rq2.town) ns.push(s0); }); var near0 = ns.sort(function (a, b) { return Math.hypot(a.x - rq2.spot.x, a.y - rq2.spot.y) - Math.hypot(b.x - rq2.spot.x, b.y - rq2.spot.y); })[0]; var pts = [{ x: rq2.spot.x - rp, y: rq2.spot.y - rp }, { x: rq2.spot.x + rp, y: rq2.spot.y + rp }]; if (near0) pts.push(near0); fitGame(pts, true); } break; }
       case 'reqdecline': if (window.TGGoals) { var dr = TGGoals.declineRequest(state, id); if (dr) toast(dr.town + ' takes note (mood −5)'); renderSheet(); scheduleSave(); } break;

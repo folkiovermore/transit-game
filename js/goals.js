@@ -911,6 +911,11 @@
     return state.req;
   }
   function cityKey(s) { return s && s.town ? (s.cc || '') + '|' + s.town : null; }
+  function logReq(state, r, result) {   // v94: past requests, newest first, up to 60
+    var R = ensureReq(state); R.hist = R.hist || [];
+    R.hist.unshift({ id: r.id, type: r.type, city: r.city, town: r.town, cc: r.cc, place: r.place || '', start: r.start, day: state.day, result: result, reward: result === 'done' ? r.reward : 0, pop: r.pop, km: r.km });
+    if (R.hist.length > 60) R.hist.length = 60;
+  }
   function moodOf(state, key) { var R = ensureReq(state); return R.mood[key] === undefined ? 50 : R.mood[key]; }
   function setMood(state, key, d) { var R = ensureReq(state); R.mood[key] = Math.max(0, Math.min(100, moodOf(state, key) + d)); }
   function netGroups(state) {   // which stops are joined together by lines, shared stops and walking interchanges
@@ -979,8 +984,8 @@
     R.active.forEach(function (r) {
       groups = groups || netGroups(state);
       var p = reqProgress(state, r, groups);
-      if (p.done) { state.balance += r.reward; setMood(state, r.city, 15); R.done++; out.push({ type: 'reqDone', req: r }); return; }
-      if (state.day > r.deadline) { setMood(state, r.city, -10); R.missed++; out.push({ type: 'reqMissed', req: r }); return; }
+      if (p.done) { state.balance += r.reward; setMood(state, r.city, 15); R.done++; logReq(state, r, 'done'); out.push({ type: 'reqDone', req: r }); return; }
+      if (state.day > r.deadline) { setMood(state, r.city, -10); R.missed++; logReq(state, r, 'missed'); out.push({ type: 'reqMissed', req: r }); return; }
       keep.push(r);
     });
     R.active = keep;
@@ -994,7 +999,7 @@
   function declineRequest(state, id) {
     var R = ensureReq(state), r = R.active.filter(function (q) { return q.id === id; })[0];
     if (!r) return null;
-    R.active = R.active.filter(function (q) { return q.id !== id; }); setMood(state, r.city, -5);
+    R.active = R.active.filter(function (q) { return q.id !== id; }); setMood(state, r.city, -5); R.declined = (R.declined || 0) + 1; logReq(state, r, 'declined');
     return r;
   }
 
