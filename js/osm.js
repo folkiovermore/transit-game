@@ -237,6 +237,24 @@
       'nwr["amenity"~"^(university|hospital)$"]["name"]' + box + ';' +
       ');out center tags 400;';
   }
+  /* v107: real ferry routes (ways tagged route=ferry) with their geometry, for ferry requests */
+  function ferryQuery(b, timeoutSec) {
+    var box = '(' + [b.s, b.w, b.n, b.e].map(function (v) { return v.toFixed(4); }).join(',') + ')';
+    return '[out:json][timeout:' + (timeoutSec || 60) + '];way["route"="ferry"]' + box + ';out tags geom;';
+  }
+  /* -> [{ id, name, a: { lat, lng }, b: { lat, lng }, km }]: the two ends of each route; very short ones (river crossings under 1 km) are left out */
+  function parseFerries(els) {
+    var out = [];
+    (els || []).forEach(function (e) {
+      var g = e.geometry; if (e.type !== 'way' || !g || g.length < 2) return;
+      var km = 0;
+      for (var i = 1; i < g.length; i++) km += Math.hypot((g[i].lat - g[i - 1].lat) * 111.2, (g[i].lon - g[i - 1].lon) * 111.2 * Math.cos(g[i].lat * Math.PI / 180));
+      if (km < 1) return;
+      var t = e.tags || {}, name = t.name || (t.from && t.to ? t.from + ' – ' + t.to : '');
+      out.push({ id: 'w' + e.id, name: name, aName: t.from || '', bName: t.to || '', a: { lat: g[0].lat, lng: g[0].lon }, b: { lat: g[g.length - 1].lat, lng: g[g.length - 1].lon }, km: Math.round(km * 10) / 10 });
+    });
+    return out;
+  }
   function landmarkKind(t) {
     if (t.leisure === 'stadium') return 'stadium';
     if (t.tourism === 'theme_park') return 'themepark';
@@ -264,7 +282,7 @@
   }
 
   var api = {
-    STOP_TAGS: STOP_TAGS, stopQuery: stopQuery, pickStop: pickStop, stopsBoxQuery: stopsBoxQuery, waterQuery: waterQuery, LANDMARK: LANDMARK, landmarkQuery: landmarkQuery, parseLandmarks: parseLandmarks,
+    STOP_TAGS: STOP_TAGS, stopQuery: stopQuery, pickStop: pickStop, stopsBoxQuery: stopsBoxQuery, waterQuery: waterQuery, LANDMARK: LANDMARK, landmarkQuery: landmarkQuery, parseLandmarks: parseLandmarks, ferryQuery: ferryQuery, parseFerries: parseFerries,
     CFG: CFG, bboxFor: bboxFor, buildQuery: buildQuery, chunkAt: chunkAt, chunkBox: chunkBox, chunksIn: chunksIn, unionBox: unionBox,
     collectSamples: collectSamples, calibrate: calibrate, buildChunkBlocks: buildChunkBlocks
   };

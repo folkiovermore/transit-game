@@ -1175,7 +1175,7 @@
     for (var i = 0; i < keys.length; i++) { t -= Math.sqrt(cities[keys[i]].stops.length); if (t <= 0) { C = cities[keys[i]]; break; } }
     var allOn = []; state.stations.forEach(function (s0) { if (on[s0.id]) allOn.push(s0); });
     // v104: more kinds of request. Each is tried in a random order weighted as below; the old area/town requests are the fallback.
-    var kinds = [['poi', 0.25], ['airport', 0.15], ['border', 0.15], ['fresh', 0.12], ['stlink', 0.15], ['feeder', 0.15], ['twin', 0.12]], order = [];   // v106: stlink, feeder, twin
+    var kinds = [['poi', 0.25], ['airport', 0.15], ['border', 0.15], ['fresh', 0.12], ['stlink', 0.15], ['feeder', 0.15], ['twin', 0.12], ['ferry', 0.15]], order = [];   // v106: stlink, feeder, twin
     while (kinds.length) { var tk = 0; kinds.forEach(function (k) { tk += k[1]; }); var pk = rnd(state) * tk, ki = 0; for (; ki < kinds.length - 1; ki++) { pk -= kinds[ki][1]; if (pk <= 0) break; } order.push(kinds.splice(ki, 1)[0][0]); }
     if (rnd(state) < 0.4) order = [];   // about 40% of requests stay the classic neighbourhood or town ones
     for (var oi = 0; oi < order.length; oi++) { var nq = NEW_REQ[order[oi]](state, C, allOn, cities); if (nq) return nq; }
@@ -1227,7 +1227,7 @@
      fresh:   a real city of 100,000+ within 300 km of your network that you have not touched yet asks for a network of its own: 3 stops on working lines within 8 km. */
   function reqBase(state, C, type, extra) {
     var R = ensureReq(state), b = rewardBase(state);
-    var days = { poi: 40, airport: 60, border: 75, fresh: 90, stlink: 60, feeder: 40, twin: 90 }[type], mult = { poi: 1.6, airport: 2.0, border: 2.6, fresh: 3.0, stlink: 2.0, feeder: 1.6, twin: 3.0 }[type];
+    var days = { poi: 40, airport: 60, border: 75, fresh: 90, stlink: 60, feeder: 40, twin: 90, ferry: 60 }[type], mult = { poi: 1.6, airport: 2.0, border: 2.6, fresh: 3.0, stlink: 2.0, feeder: 1.6, twin: 3.0, ferry: 2.2 }[type];
     var r = { id: R.nid++, type: type, city: C.key, town: C.town, cc: C.cc, start: state.day, deadline: state.day + days, reward: round5k(b * mult), jobs: 0 };
     Object.keys(extra).forEach(function (k) { r[k] = extra[k]; });
     return r;
@@ -1378,6 +1378,57 @@
       var km = Math.round(c.d / 1000), r = reqBase(state, c.A.C, 'twin', { spot: { x: c.B.P.x, y: c.B.P.y }, r: 5000, place: c.B.C.town, dbName: c.B.C.town, ccB: c.B.C.cc, cityB: c.B.C.key, pop: c.B.P.p, km: km, ground: km <= 600 });
       if (!twinProgress(state, r).done) return r;
       R.nid--;   // already joined: give the id back and try another pair
+    }
+    return null;
+  };
+  /* v107: ferry: a real ferry route from OpenStreetMap (state.ferries, loaded by the game around your network) with one end within 30 km
+     of a town you serve (the town whose stop is nearest that end) and no ferry of yours on it. Done when one working ferry line has a stop
+     within 1 km of each end and is joined to the town's network. */
+  var FERRY_END_M = 1000;
+  function placeName(state, p, maxM) {   // nearest real place, else null
+    if (!PLACES) return null;
+    var best = null, bd = maxM;
+    PLACES.forEach(function (P) { if (Math.abs(P.x - p.x) > 20000 || Math.abs(P.y - p.y) > 20000) return; var d = distM(state, P, p); if (d < bd) { bd = d; best = P; } });
+    return best ? best.n : null;
+  }
+  function ferryLine(state, r) {   // a working ferry line serving both ends -> that line, else null
+    var sMap = S.stationMap(state), hit = null;
+    working(state).forEach(function (L) {
+      if (hit || L.mode !== 'ferry' || L.vehicles <= 0) return;
+      var nearA = false, nearB = false;
+      L.stations.forEach(function (id) { var s0 = sMap.get(id); if (!s0) return; if (distM(state, s0, r.from) <= FERRY_END_M) nearA = true; if (distM(state, s0, r.spot) <= FERRY_END_M) nearB = true; });
+      if (nearA && nearB) hit = L;
+    });
+    return hit;
+  }
+  // the far end's name from the route's own tags or name ('Dublin – Holyhead': the part that is not the near end)
+  function ferryEndName(f, end, nearName) {
+    if (f[end + 'Name']) return f[end + 'Name'];
+    var parts = String(f.name || '').split(/\s*(?:–|—|-|↔|<->|\bto\b)\s*/).filter(function (x) { return x; });
+    if (parts.length < 2) return null;
+    var other = parts.filter(function (x) { return normName(x).indexOf(normName(nearName)) < 0 && normName(nearName).indexOf(normName(x)) < 0; });
+    return other.length ? other[other.length - 1] : null;
+  }
+  NEW_REQ.ferry = function (state, C0, all, cities) {
+    var F = state.ferries; if (!F || !F.length || !all.length) return null;
+    var R = ensureReq(state), cand = [];
+    F.forEach(function (f) {
+      if (f.km > 600 || R.active.some(function (q) { return q.ferryId === f.id; })) return;
+      [[f.a, f.b], [f.b, f.a]].forEach(function (e) {
+        var best = null, bd = Infinity;
+        all.forEach(function (s0) { if (Math.abs(s0.x - e[0].x) > 8000 || Math.abs(s0.y - e[0].y) > 8000) return; var d = distM(state, s0, e[0]); if (d < bd) { bd = d; best = s0; } });
+        if (!best || bd > 30000) return;
+        var k = cityKey(best); if (!k || !cities[k] || cities[k].stops.length < 2 || R.active.some(function (q) { return q.city === k; })) return;
+        cand.push({ f: f, from: e[0], to: e[1], C: cities[k], d: bd });
+      });
+    });
+    for (var tries = 0; tries < 6 && cand.length; tries++) {
+      var c = pickWeighted(state, cand, function (q) { return Math.sqrt(q.C.stops.length) * Math.exp(-q.d / 15000); });
+      cand.splice(cand.indexOf(c), 1);
+      var fromName = placeName(state, c.from, 15000) || c.C.town, toName = placeName(state, c.to, 15000) || ferryEndName(c.f, c.to === c.f.a ? 'a' : 'b', fromName);
+      var r = reqBase(state, c.C, 'ferry', { spot: { x: c.to.x, y: c.to.y }, r: FERRY_END_M, from: { x: c.from.x, y: c.from.y }, ferryId: c.f.id, fname: c.f.name, place: toName || c.f.name || 'the other side', fromName: fromName || c.C.town, km: c.f.km, pop: 0 });
+      if (!ferryLine(state, r)) return r;
+      R.nid--;   // you already run it
     }
     return null;
   };
@@ -1540,6 +1591,7 @@
      Aéroport CDG is in Tremblay-en-France but joined to Paris by RER B). The map's "nearest" ring used to look at stops named after the town only. */
   function reqNearest(state, r, groups) {
     if (r.type === 'link' || r.type === 'fresh' || r.type === 'feeder') return null;
+    if (r.type === 'ferry') return { stop: { x: r.from.x, y: r.from.y, name: r.fromName || r.town }, m: distM(state, r.from, r.spot) };
     if (r.type === 'stlink') { var sb = S.stationMap(state).get(r.toId); return sb ? { stop: sb, m: distM(state, sb, r.spot) } : null; }
     if (r.type === 'twin') { var bt = null, bdt = Infinity; state.stations.forEach(function (s0) { if (cityKey(s0) === r.city) { var dd = distM(state, s0, r.spot); if (dd < bdt) { bdt = dd; bt = s0; } } }); return bt ? { stop: bt, m: bdt } : null; }
     groups = r.type === 'airport' ? netGroups(state, true) : groups || netGroups(state);   // v104: an airport must be joined on the ground
@@ -1556,6 +1608,14 @@
   function reqProgress(state, r, groups) {
     if (r.type === 'link') return linkProgress(state, r);
     if (r.type === 'twin') return twinProgress(state, r);
+    if (r.type === 'ferry') {
+      var fl = ferryLine(state, r);
+      if (!fl) return { done: false, text: 'No ferry of yours on this route yet' };
+      var fg = netGroups(state), ok2 = false, cg = {};
+      state.stations.forEach(function (s0) { if (cityKey(s0) === r.city) { var g = fg(s0.id); if (g !== null) cg[g] = 1; } });
+      fl.stations.forEach(function (id) { if (cg[fg(id)]) ok2 = true; });
+      return ok2 ? { done: true, text: 'The ferry runs' } : { done: false, text: 'A ferry runs, but it is not joined to ' + r.town + '\'s network yet' };
+    }
     if (r.type === 'stlink') {
       var gs = netGroups(state, true), ga = gs(r.stopId), gb = gs(r.toId);
       if (ga === null || gb === null) return { done: false, text: (ga === null ? r.place : r.toName) + ' is not on a working ground line' };
