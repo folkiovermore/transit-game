@@ -100,7 +100,7 @@
         var cls = Math.abs(dy) < 1e-6 ? 'h' : Math.abs(dx) < 1e-6 ? 'v' : (dx * dy > 0 ? 'a' : 'b');
         var C = CLASSES[cls];
         var leg = {
-          lineId: L.id, p: p, q: q, cls: cls, n: C.n,
+          lineId: L.id, grp: L.group !== undefined ? L.group : L.id, p: p, q: q, cls: cls, n: C.n,
           tp: p.x * C.d.x + p.y * C.d.y,
           tq: q.x * C.d.x + q.y * C.d.y,
           c: p.x * C.n.x + p.y * C.n.y,
@@ -120,7 +120,7 @@
     });
 
     groups.forEach(function (list) {
-      var ids = new Set(list.map(function (g) { return g.lineId; }));
+      var ids = new Set(list.map(function (g) { return g.grp; }));   // a line and its branches count as one, so they are drawn on top of each other
       if (ids.size < 2) return;
       var cuts = [];
       list.forEach(function (g) { cuts.push(g.tp, g.tq); });
@@ -136,10 +136,10 @@
           var mid = (a + b) / 2;
           var active = new Set();
           list.forEach(function (o) {
-            if (mid >= Math.min(o.tp, o.tq) && mid <= Math.max(o.tp, o.tq)) active.add(o.lineId);
+            if (mid >= Math.min(o.tp, o.tq) && mid <= Math.max(o.tp, o.tq)) active.add(o.grp);
           });
           var sorted = Array.from(active).sort(function (x, y) { return x - y; });
-          var rank = sorted.indexOf(g.lineId);
+          var rank = sorted.indexOf(g.grp);
           var off = sorted.length > 1 ? (rank - (sorted.length - 1) / 2) * spacing : 0;
           subs.push({ a: a, b: b, off: off });
         }

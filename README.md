@@ -1,165 +1,170 @@
 # Transit Game
 
-A Mini Metro style public transport game on a real OpenStreetMap map, anywhere in the world. You build the whole network yourself: connect where people live to where they work, keep your balance above zero, and watch the city grow around your lines.
+A Mini Metro style public transport game on a real OpenStreetMap map, anywhere in the world. You build the whole network yourself: connect where people live to where they work, keep your balance above zero, and watch the cities grow around your lines. You can connect the whole world if you can afford it.
 
-Personal project, single player. Plain HTML, CSS and JavaScript, no build step. Version 0.3.
+Personal project, single player, not advertised. Plain HTML, CSS and JavaScript, no build step. Current version: **v86** (`CACHE` in `sw.js` is `transit-game-v86`).
 
-## Play it
+- Repo: github.com/folkiovermore/transit-game (Monika uploads the files herself from a zip; her GitHub is not linked to Claude).
+- Hosted on GitHub Pages, installable as an app (PWA), online only.
+- Played on phone and PC, one at a time; saves move between them with backup files.
 
-Open the page, type a city, press **New game**. The game saves in the browser automatically.
+## Rules for working on this game
 
-- **Lines > New line > Bus**, then tap the map to place stops. Each tap adds a stop and the line routes itself with 45° and 90° bends, no curves.
-- Tap an existing station to join it into the line (this is how you make interchanges).
-- **Insert a stop in the middle:** select a line, tap **Insert a stop**, then tap the map (a new station is built) or an existing station. The stop joins the nearest section of the line, shown as a dashed preview. It costs the platform plus any extra track, and the usual minimum spacing applies to both neighbours. Tap **Done** to finish (`insertStopInLine` in `js/sim.js`, `ui.insertMode` and `insertIndex` in `js/game.js`).
-- Lines can be extended from **both ends**. Select a line, tap an end ring, then tap the map.
-- **Done** finishes the line. Two vehicles are bought for you. Add more in the line panel.
-- Tap a segment of the selected line to flip its bend.
-- **Rename a station:** tap it, then **Rename**. A name you type is kept (`custom`) and never replaced by the street name; saving an empty name goes back to the automatic one. Country still comes from the location.
-- **Remove a stop from a line:** tap the station, then **Remove from <line>** (one button per line that serves it). The station stays on the map, half of the platform and any track no longer needed is refunded, and a line must keep two stops. A station with no lines left can then be deleted with **Remove station** (`removeStopFromLine` in `js/sim.js`).
-- **Station** tool places stand-alone stations. **Demand** shows homes (orange) and jobs (blue).
-- **Lines list:** search by name, sort (oldest, newest, name, profit, riders, most crowded, stops, length, vehicles), filter by mode, by country (taken from the stop names, so stops not named yet show as "Country not known yet") and by status (crowded, overloaded, losing money, nearly empty, hit by an event, unfinished). Sort and filters are remembered in this browser, search is not.
-- **Look:** homes and jobs are drawn as a heat map (soft orange and blue glows that add up where blocks overlap). Every mode has its own vehicle shape: bus, coach, 2-car tram, 3-car light rail, metro and commuter rail trains, intercity train with a nose, ferry and plane. The coloured fill gets stronger as a vehicle fills up. `drawVehicleShape` in `js/game.js`; `TG.shapeSheet(canvas)` draws all shapes for checking.
-- **Map data** (top of the Menu): shows how many map areas (chunks) within reach of your stops are loaded, a progress bar, which stops are still missing data, what is loading right now, and failed areas. **Load data around my stops** loads every missing area around working lines one at a time, at any zoom, until done or stopped (`needInfo`, `bulk` in `js/game.js`). While the queue is running, panning the map loads nothing extra; normal loading of what is on screen (zoom 13 or closer) comes back when the queue finishes or is stopped. **Loading speed** (Careful 1, Normal 2, Fast 3 areas at once, default Normal, remembered in `transit-game-loadspeed`) applies to the queue; each request starts on the next of the three servers so parallel areas spread out. Panning loads one at a time. **Skip this area** cancels the area that is loading right now and moves on; skipped areas are listed and can be retried with **Try the skipped areas again** (`skippedKeys`, `skipLoading` in `js/game.js`). Tap a stop in the "Missing data near" list to load that stop's area first (`bulk.first`); tap it again to go back to the normal order. A plane stop reaches 25 km, about 50 areas per airport, so this can take a while on a slow server.
-- **North America server reach (v81):** `/api-na` now also covers the Midwest and east coast (lat 30.5-50, lng -88.5 to -66) and Florida (24.5-30.6, -83 to -80), so Chicago, New York, Boston, Toronto, Atlanta and Miami use it; Havana and Nassau (Central America extract) stay on the global servers.
-- **What each server said (v80):** the live readout in the Map data card now lists the last answer from every server for that area ("Each server: overpass-api.de – Failed to fetch; ovp.dresel.systems/api-af – too heavy …"), kept across retries (`tr.srv`, `lastJob`), and continent servers show their path (api-af, api-na …). A 504/408 says "gateway time-out".
-- **More continent servers (v79):** added ovp.dresel.systems `/api-af` (Morocco to Tunisia, Egypt west of Sinai, West Africa and the Sahel, Africa south of 11°N), `/api-sa` (South America, keeping clear of Panama) and `/api-oc` (Australia, New Zealand). Checked offline: Casablanca, Marrakech, Cairo, Lagos, Nairobi and Johannesburg get api-af, São Paulo and Bogotá api-sa, Sydney and Auckland api-oc; Tangier (next to Spain) stays on the global servers only.
-- **Server error pages (v78):** some Overpass servers answer with an XML or HTML page instead of JSON (rate limit, out of memory, time-out). `fetchOverpass` now reads the text and reports "server busy", "too heavy for the server" or "server sent an error page instead of map data" instead of a JSON parse error; busy and error pages pause loading like a network failure (no splitting), heavy ones split the square as before.
-- **No colour clashes at a stop (v77):** a line whose colour the game picked (`autoColor`, set on new lines from v77) changes colour as soon as it shares a stop with another line of the same colour, to the first colour not used at any of its stops (preferring one not used anywhere; `fixLineColor` in `js/sim.js`, called after adding, inserting or closing a loop). A toast says so. Picking a colour yourself (Colour button) clears `autoColor`, so it never changes; lines from older saves have no `autoColor` and keep their colours.
-- **Find a place (v76):** the magnifier button next to the speed controls opens a search (OpenStreetMap Nominatim, biased to the map in view, 8 results). **Show on map** jumps there; while you are adding stops to a line, **Add as stop** puts a stop at that place (using an existing stop within 60 m if there is one) with the normal rules and costs, and names it after a station, stop or airport it found. `openSearch`, `runSearch`, `sheetSearch`, `searchAdd` in `js/game.js`; the search sheet also shows while editing a line.
-- **Background calculation (v75):** the heavy daily calculation (`computeNetwork`) runs in a Web Worker (`js/worker.js`, listed in `sw.js`). `requestStats` in `js/game.js` sends a slim copy of the state (no history, goals, landmarks, chunk lists) with blocks packed into one Float64Array (transferred, not copied); the screen keeps the last numbers until the new ones arrive, and goals are checked when they do. A change or a new day while it is working queues one more run. The day bar waits at the end of a day until the numbers are in. `S.endDay(state, { later: true })` skips its own calculation and goal check. Falls back to calculating on the page (as before) when workers are unavailable (the single-file test build in Claude, file://), if the worker errors, or after 25 s. Day-1068 save: a change used to block the screen for about 0.9 s on a PC; now 12 ms; worker results identical.
-- **Landmark events (v75):** nine new good events at landmarks you serve (stop within 400 m): Cup final at a stadium (x6 for a day), Stadium concert (summer, 2 days), Blockbuster exhibition at a museum (7 days), Summer rush at a theme park, New baby animal at a zoo (spring), Big sales at a shopping centre (winter), Light festival at a sight (winter), Graduation week (summer) and Open days (autumn) at a university. Once you serve landmarks, half of the good events pick from these (`lmEvent`, `lmNear` in `js/goals.js`). 34 event types in all.
-- **Real stops for all stops (v74):** Menu > Building > **Use real stops for all my stops** (asks first) groups every stop on a line by map area and asks once per area for all the real stop types its modes need (`stopsBoxQuery` in `js/osm.js`; `startRealAll`, `pumpRealAll` in `js/game.js`); each stop then takes the best real stop within its mode's radius, as for new stops. Airports are looked up one by one. Names you typed are kept and those stops do not move. Progress shows in the Menu. Tested on a day-1068 save with a fake server: 34 requests for 390 stops, 243 renamed, all 147 typed names kept. **Ferry shore check:** a new ferry stop with no ferry terminal nearby asks whether there is any water (sea, lake, river, canal) within 600 m and warns if not; it does not block, because map data can be patchy (`waterQuery`, `checkWater`).
-- **Real stops (v73):** a new stop placed on a line looks up the nearest real stop of that mode on OpenStreetMap (`STOP_TAGS`, `stopQuery`, `pickStop` in `js/osm.js`: bus stops 120 m, tram stops 150 m, stations 300-500 m, ferry terminals 600 m, airports with an IATA code 15 km), moves onto it if that keeps 30 m from other stops and the line's minimum spacing (`canMoveTo`), and takes its name (`s.real`). Names you typed yourself are never replaced automatically. The stop panel has **Use the real stop here** for existing stops. Switch: Menu > Building > Use real stops (`ui.view.snap`). One lookup at a time (`realQ`, `pumpReal`).
-- **Landmarks (v73):** stadiums, theme parks, zoos, shopping centres, museums, sights with a Wikipedia article, universities and hospitals are loaded for every area that has homes and jobs, one area at a time in the background when nothing else is loading (`landmarkQuery`, `parseLandmarks`; `pumpLandmarks`, `state.landmarks`, `state.lmDone` in `js/game.js`; progress line in the Map data card). Each visitor landmark adds a frozen job-like block (`lm`, weights in `LANDMARK`: stadium 400, theme park 300, mall 250, zoo 200, sight 120, museum 100, times the chunk job scale); universities and hospitals are shown only, as they already count as jobs. Drawn as icons from zoom 13 (names closer in, switch Menu > Landmarks), listed as Nearby in the stop panel. New goal **Serve <landmark>** (stop within 400 m, gold ring, 43 goal types), the Big match event happens at a stadium you serve when there is one, and achievements Matchday, Tourist trail (10) and Grand tour (50), 72 in all.
-- **Naming goal (v72):** renaming a stop now checks the goals straight away, so "Give N stops your own names" finishes when you save the name instead of waiting for the next day or the next build.
-- **Airport reach is for flights (v71):** everyday trips (the gravity model in `computeNetwork`) now give each home the nearest stop by ground reach only (`reachList(..., groundOnly)` skips `straight` modes, `homeSt`), while long-distance trips and flights still use the full reach with the 25 km airport pull (`homeStAir`). Before, an airport stop that also had a bus, metro or rail line claimed every home within 25 km for everyday trips, so all of them commuted through that one line (Dublin 41 at Dublin Airport: 385k riders, 294% full; Lisbon Linha Vermelha 1.23M at Lisbon airport; Fertagus 744k; Piccadilly 353k). Day-996 save: riders 3.6M to 2.1M, profit €93M to €53M a day, flights unchanged; Dublin 41 112k at 30%. Test in `tests/test.js`.
-- **Achievements (v69):** 69 permanent badges in **Goals > Achievements**, grouped: passengers carried, riders a day, profit a day, savings, lines, stops, countries, continents, people near a stop, time, goals done (tiers), plus one-offs for the network (every mode, loop, walking interchange, 5-line stop, 4 modes in one network, a ground line across a border, all in the black with 20+ lines, 40 stops on a line, hub airport), the fleet (150 vehicles, A380, double bendy, cruise ferry, 10-car metro, profit with the smallest type) and distance (100 km ground line, 5,000 and 10,000 km flights). Kept in `state.ach` (`{ id: day }`), checked every day with the goals (`ACH`, `checkAch`, `achList` in `js/goals.js`). The first check on an old save unlocks what is already earned with one summary message; later ones get their own toast. Locked tier badges show a progress bar.
-- **Vehicle types (v68):** every line uses one vehicle type for its whole fleet (`line.tier`, index into `TIERS[mode]` in `js/sim.js`). **Change type** in the line panel lists them with places, price and daily cost; switching buys the new fleet and sells the old one at half price (`setTier`, `tierSwitchCost`). Price and daily cost scale with `k`, the drawing length with `len`. The type marked `base` has the old numbers, so existing lines are unchanged until you switch. Bus: midibus 45, single-decker 80 (base), double-decker 100, bendy 130, double bendy 180. Coach: midi 35, coach 50, double-deck 80. Tram: 30 m 150, 40 m 200, 55 m 300, two coupled 400. Light rail: 2/3/4 cars 260/400/530. Metro: 4/6/8/10 cars 550/800/1100/1350. Commuter rail: 3/6/8/12 cars 350/600/800/1200. Intercity: 5/9/12 cars 400/700/900, double-deck pair 1100. Ferry: water bus 100, passenger ferry 300, large 800, cruise ferry 1800. Plane: Embraer E175 88, 737-800/A320 180, 737 MAX 10/A321neo 220, A330/787 300, A380 520. `vehCap`, `vehPrice`, `vehDay` replace `MODES[m].cap/vehicle/vehicleDay` in capacity, costs, buying and selling. Day-953 save: Biała A to bendy buses, 132% to 81% full, profit +€0.4M a day.
-- **Walking interchanges (v67):** stops on working lines within 350 m of each other (`BAL.walkM`) that do not already share a line are joined for riders: changing costs the usual 5 minutes plus the walk at 80 m a minute (`BAL.walkSpeed`). `walkLinks` in `js/sim.js` (grid search, skips pairs on the same line, off when walkM is 0), extra edges in `computeNetwork`, the links are kept in `stats.walk`. The map draws them as dotted white lines (`drawWalks` in `js/game.js`), the stop panel lists them with distance and walking time, and the "N modes in one connected network" goal counts them. Day-953 save: 5 links (Tara Street to Trinity, four in Biała), riders +1.6%, profit +0.4%.
-- **12 more goal types (v66), 42 in all:** loop line with N stops, interchange (N modes at one stop), lines on N continents (`CONTINENT` table by country code), hub airport (N plane routes from one airport), N vehicles of a mode, a line of a mode with N riders a day, N lines of a mode, N km of ground routes (flights not counted), N modes in one connected network (joined by shared stations), fly N km nonstop (up to 15,000 km), and two contracts: turn around your weakest line within 20 days (`lineId`, fails if the line is deleted) and a line in a new place within 20 days. Less repetition: the last 12 goal types you finished, missed or skipped are avoided while at least 3 others fit (`G.recent`, `remember`), and when nothing in the preferred group fits, every other type is tried before giving up (`refill` in `js/goals.js`).
-- **Loop lines (v65):** while adding stops to a line with 3 or more stops, tap the stop at the other end and the line closes into a loop (costs only the closing track). A loop is stored as the first station repeated at the end (`A B C D A`), so routing, lengths, riders and drawing need no special case; `isLoop`, `stopCount` (counts the joining stop once, used in the Lines list, the line panel and the "line with N stops" goal), `openLoop` in `js/sim.js`. A loop cannot be extended (use Insert a stop, which also works on the closing section). Removing the joining stop moves the join to the next stop; a loop keeps at least 3 stops. **Open the loop** in the line panel (replaces Undo last stop on a loop) turns it back into a line with half the closing track refunded; Undo while editing opens it with a full refund. Vehicles go round, half each way. Tests in `tests/test.js`.
-- **Longer line names (v64):** a line name can be 40 characters (was 24); station names stay at 28.
-- **Big saves on phones (v63):** a day-888 save has about 89,000 blocks and 9.9 MB. (1) The gravity part of `computeNetwork` now adds up blocks that share a small square (about 500 m, `MC`) and the same stop before the sum, so one calculation went from 4.2 s to 0.9 s on that save (riders -0.02%, profit -0.02%; day 769 and 609 saves the same); jobs away from every stop stay in as unreachable destinations (`si = -1`) so the split is unchanged. On a 6x slower CPU the load went from 34 s to 9 s. (2) A phone that refused to store the save ("Could not store it in this browser", probably out of space: main plus three 10 MB older copies) now deletes the older copies and retries (`freeSnapshots` in `js/game.js`); if it still fails the game starts from memory and says so with the browser's error name (`Store.lastError`), and `save()` does the same retry when autosave fails.
-- **Continent servers (v62):** ovp.dresel.systems has one endpoint per continent (Geofabrik extracts): `/api` Europe, `/api-as` Asia, `/api-na` North America (also `-ca`, `-sa`, `-af`, `-oc`, not used yet). `OVERPASS` entries now carry `boxes` (rectangles that stay clear of the borders between extracts); a square is only sent to a regional server if it lies fully inside one of them (`serversFor`). Asia covers Israel/Levant, the Gulf, India, eastern and south-east Asia; North America covers Mexico and the USA (lat 19-50, lng -125 to -88). Elsewhere only the four global servers are used. Checked offline with test points (Tel Aviv gets api-as, Mexico City api-na, Heathrow api, Cairo none); not tested against the live servers. Russian servers still left out (overpass.openstreetmap.ru has no CORS headers, per the OSM wiki).
-- **Five servers (v61):** `OVERPASS` in `js/game.js` now lists overpass-api.de, overpass.kumi.systems, overpass.private.coffee, z.overpass-api.de and ovp.dresel.systems. Note kumi.systems is the old name of private.coffee (same operator), and z.overpass-api.de is one of the two machines behind overpass-api.de, so the real gain is mostly dresel.systems (free, no key, Europe only, updated nightly, max 4 parallel queries per IP). Servers with a `box` are only asked about squares fully inside it (Europe: lat 36-71, lng -11 to 32), because a regional server answers "nothing here" for anywhere else and the area would be saved empty (`serversFor`). Not tested against the live servers (the build sandbox cannot reach them); if one has no CORS headers it simply fails at once and the next is tried. Left out on purpose: maps.mail.ru and overpass.openstreetmap.ru (Russian servers).
-- **Full stop list (v60):** the "Missing data near" list in the Map data card shows every stop that still has missing areas (it used to stop at 6), in a scrolling box. Tap a stop to load its area first, tap again to go back. `.picklist` in `style.css`.
-- **Catchments (v59):** how far from a stop a mode collects riders (`catchM` in `MODES`): bus 550 m, tram 700, light rail 800, metro 900, coach 1500 (was 1000), commuter rail 1500 (was 1100), intercity 2500 (was 1500), ferry 4000 (v70; 2000 in v58, 700 before), plane 25000.
-- **Ferry catchment (v58, v70):** a ferry stop now reaches 4 km (`MODES.ferry.catchM`; 700 m before v58, 2 km in v58-v69), because people travel further to a port than to a bus stop. Nothing else about ferries changed.
-- **Marked busy area reach (v57):** the "Serve the marked busy area" contract picks a block with at least 250 homes and jobs that is more than 700 m from every stop in reach and within 50 km of the network (was 12 km), from the 12 biggest candidates (`spot` in `js/goals.js`).
-- **Quarters are saved as they finish (v56):** an area is loaded as four squares (quarters, about 3.6 km). Each quarter that comes back is turned into homes and jobs and saved at once (`state.parts`, key `row:col#0..3`), even if another quarter of the same area fails or is skipped. The area counts as loaded (`state.chunks`) when all four are in; a retry only asks for the missing quarters. The Map data card still counts whole areas, so a half-loaded area shows as not loaded yet, but the stats and plane demand already use the saved quarters. Samples are assigned to a quarter by position (`buildChunkBlocks` clips to bounds), so nothing is counted twice. Tested with a fake server that fails the third quarter once: 2 quarters kept, retry finished the area, 35 areas gave exactly 140 blocks. `loadChunks`, `fetchBox` (`tr.onPiece`, `tr.doneParts`) in `js/game.js`.
-- **Centre of each stop first (v55):** in the Map data card, **Load the centre of each stop first (airports first)** queues only the one area under each stop of a working line (plane stops first) before any wide areas, so every stop gets some homes and jobs quickly. Then the normal queue continues. `bulk.core`, `ck`/`ckMissing`/`plane` in `needInfo`, `ensureView` in `js/game.js`. Tested on the day-495 save: Heathrow's area was the first one requested.
-- **Longer time limits (v54):** every request now gets 100 s on the server (`[timeout:]` in the query) and 125 s in the browser before the game gives up on that server (`REQ_SERVER_S`, `REQ_CLIENT_MS` in `js/game.js`), up from 40-55 s and 45-60 s, because busy servers were answering just after the game had cancelled the request. A real timeout still cuts the square into four.
-- **Live progress (v53):** while an area loads, the Map data card shows which of its 4 squares is running (and which smaller part if a square was cut up), seconds so far, which server is being asked and for how long, the attempt number, the last problem and the cooldown countdown. `jobs`, `jobText` in `js/game.js`; `fetchOverpass` reports each server it asks through a `note` callback; the text refreshes every second without redrawing the sheet.
-- **Menu** (bottom bar, last button): switches for what is drawn on the map (homes and jobs, loaded areas, waiting passengers, station names, vehicles, goal and event markers) and one switch per mode in your network to hide its lines and stops (hidden lines still run and earn money). Nothing switches automatically, and the choices are remembered in this browser (`transit-game-view`). Save and backup sit below the switches.
-- A line can have up to 150 vehicles (`BAL.maxVehicles` in `js/sim.js`, was 60 until v49). The map draws at most 60 vehicles per line, evenly spread, so large fleets stay smooth. In the line panel you can use − and + or **type the number** of vehicles and press Enter: it buys as many as you can afford and sells extra at half price (`setVehicleCount` in `js/sim.js`).
-- **Rename** a line from its panel. **Stats** (bottom bar) shows balance, riders, profit, how much of the population and jobs lie near a stop, history charts, lines ranked by profit and the stops where most people are left behind.
-- **Save and backup** (in the Menu) downloads a backup file or loads one. The start screen can also load a backup.
-- A scale bar sits bottom left. With Demand on, a legend explains the dots (orange homes, blue jobs, bigger means more) and the loaded and unloaded areas. Close it with the ×.
+- **Real routes only.** Monika builds only lines that exist in real life (real trams, metros, rail, ferries, flights). Route suggestions must be real; check facts before suggesting (mistakes so far: trams in Biała Podlaska and Lublin, a Heuston–airport rail link, Frankfurt Airport having no rail).
+- **No "import a real line" or auto-build feature.** Constructing the lines herself is the fun part.
+- **Never put the CARTO map key in the code** (the repo is public). She types it into the start-screen "Map key" box and it stays in her browser.
+- For batch changes, make one test version first for her to check.
+- Every release: bump `CACHE` in `sw.js`, run `node tests/test.js`, build the single-file test artifact, zip the folder without `tests/`, update this README.
+
+## Settled design
+
+- Whole world, one big map, any city. No limit on the number of lines; lines in different places need not be connected.
+- Lines route themselves with 45° and 90° bends only, no curves. Flights fly straight.
+- No timetables, signalling or double tracks. A line is a chain of stops.
+- Modern day only. Cities grow over time. You lose when the balance stays below zero for 3 days.
+- Modes unlock by total passengers carried.
+- Dark theme. Touch and mouse equally.
+- Homes and jobs come from real OpenStreetMap data.
+
+## How to play
+
+- **New game:** type a city on the start screen and press New game. Optional: paste a free CARTO key (carto.com/basemaps/apikey) for dark map tiles; without one, OpenStreetMap tiles are darkened.
+- **New line:** Lines > New line > pick a mode, then tap the map. Each tap adds a stop (tapping an existing station joins it, which makes interchanges). **Done** finishes; two vehicles are bought.
+- **Extend:** select a line, tap an end ring, tap the map. Lines extend from both ends.
+- **Insert a stop:** line panel > Insert a stop, then tap the map or a station; it joins the nearest section (dashed preview).
+- **Loops:** while adding stops to a line with 3+ stops, tap the stop at the other end. **Open the loop** turns it back into a line.
+- **Branches:** line panel > Add a branch, tap the stop where it splits, choose which end it shares. See Branches below.
+- **Flip a bend:** tap a segment of the selected line.
+- **Vehicles:** − and +, or type a number (up to 150 per line). **Change type** picks the vehicle type for the whole fleet.
+- **Rename / Colour / Reverse / Delete** in the line panel. Empty name = automatic name.
+- **Stations:** tap a station to rename it, use the real stop there, remove it from a line, or delete it once no line uses it. The Station tool places stand-alone stations.
+- **Follow a passenger:** tap a stop with a working line > Follow a passenger. See below.
+- **Cities:** Stats > Cities, or the city link in a stop's panel.
+- **Undo:** the ↶ Undo button that appears bottom left after a change (9 s), Menu > Undo, or Ctrl+Z on a computer.
+- **Find a place:** magnifier next to the speed buttons. Show on map, or Add as stop while editing a line.
+- **Demand** shows homes (orange) and jobs (blue) as a heat map, with a legend.
+- **Stats:** balance, riders, profit, coverage, history charts, lines ranked by profit, stops leaving people behind.
+- **Goals:** active goals, recently missed, achievements.
+- **Menu:** map switches, mode switches, map data loading, building options, save and backup.
 - Keyboard: Space pauses, Esc cancels.
-- Stops can be close together: 40 m apart at minimum, and consecutive stops on a line at least 40 m (bus), 100 m (tram), 300 m (metro and light rail) or 400 m (commuter rail).
-- Light rail, commuter rail, metro and intercity rail unlock as your network carries more passengers in total. Ferry unlocks at 40,000.
-- You lose if your balance stays below zero for 3 days.
 
-## Design decisions (settled)
+## Transport modes
 
-- Whole world, any city, picked by search (Nominatim).
-- All modes eventually: bus, tram, rail, metro, ferry later.
-- No timetables, no signalling, no double tracks. Lines are simple chains of stops.
-- Lines auto-connect with 45° and 90° bends only.
-- The player builds the whole network. Nothing is imported from real transit data.
-- Modern day only. The city grows over time. Lose when money runs out. Modes unlock as you grow.
-- Dark theme, matching the five mockups. Touch and desktop equally.
-- Hosted on GitHub Pages, installable as a PWA, online only is fine.
-- One big world. You can build anywhere on the map and connect places as far apart as you can afford. There is no limit on the number of lines.
-- Real homes and jobs come from OpenStreetMap. The area around the start point is scaled to about 14,000 residents and 9,000 jobs, and every other place uses the same scale, so a village stays small and a big city stays big.
+| Mode | Unlocks at (total passengers) | Speed | Reach of a stop | Min. stop spacing |
+|---|---|---|---|---|
+| Bus | start | 20 km/h | 550 m | 40 m |
+| Tram | 15,000 | 30 km/h | 700 m | 100 m |
+| Ferry | 40,000 | 25 km/h | 4 km | 500 m |
+| Light rail | 50,000 | 40 km/h | 800 m | 300 m |
+| Coach | 75,000 | 70 km/h | 1.5 km | 5 km |
+| Commuter rail | 100,000 | 80 km/h | 1.5 km | 400 m |
+| Metro | 300,000 | 55 km/h | 900 m | 300 m |
+| Intercity rail | 1,500,000 | 160 km/h | 2.5 km | 8 km |
+| Plane | 3,000,000 | 650 km/h | 25 km (flights and long trips only) | 150 km |
 
-## How it works
+All numbers live in `MODES` and `BAL` at the top of `js/sim.js` (`catchM`, `unlockPax`, `minSpacingM`, costs). Stations must be at least 40 m apart.
 
-- **Map:** Leaflet. CARTO now needs a free API key for its dark tiles. Paste a key into the start screen (stored in this browser only) and the game uses CARTO dark tiles. Without a key it uses plain OpenStreetMap tiles darkened with a CSS filter. Get a key at carto.com/basemaps/apikey (free, no account). A canvas on top draws blocks, catchments, lines, vehicles and stations.
-- **Routing (`js/routing.js`):** each segment is a straight leg plus at most one 45° leg. The bend direction is chosen from the previous heading. Parallel lines that share a corridor are bundled and offset. Pure functions.
-- **Simulation (`js/sim.js`):** a daily aggregate model, not per-vehicle. Demand between blocks follows a gravity model. Trips are routed with Dijkstra over the network, with transfer and wait penalties. Peak capacity limits how many passengers a line carries. Income is fares, costs are vehicles, track, stations and maintenance. All tuning numbers are at the top of the file in `MODES` and `BAL`.
-- **Real demand (`js/osm.js`):** the world is cut into chunks of about 9 km. At the start the chunks around the start point load with one Overpass query (land use areas, offices, shops, schools, universities, hospitals, apartment buildings). The area within 3.5 km sets the scale. As you pan the map at zoom 13 or closer, any chunk in view that is not loaded yet is fetched, one request at a time, and saved with the game. If the first request fails the game falls back to a generated city (no chunk loading in that case). Failed chunks are retried after 90 seconds. With Demand switched on, the map shows which chunks are loaded (dashed outline) and which are not (darkened, with a message). Saves from before the world update are upgraded when opened: true distances are switched on and the wider area around the start is loaded, keeping the old blocks.
-- **True distances:** the map is Web Mercator, so a game pixel is a different number of metres at different latitudes. `mScale(state, y)` in `js/sim.js` gives metres per pixel at any y, and all lengths, costs, catchments and trip distances use it.
-- **Line colours:** the first eight are fixed, later lines get generated colours and are named Line 9, Line 10 and so on. In the line panel, **Colour** opens 20 swatches plus a **+** that opens the device colour picker for any colour (`PALETTE`, `setLineColor` in `js/game.js`). A line with no name of its own is called after its colour, so repainting it renames it (custom colours show as Line N); a name you typed stays.
-- **Station names:** nearest street from Nominatim, one request per second. Only coordinates are sent. If it fails they stay "Stop N".
-- **Saves (`js/storage.js`):** IndexedDB, which allows hundreds of MB (it falls back to localStorage, then memory, if the browser blocks it). Per browser and per device. The game autosaves after every change, every 20 seconds, at the end of each day and when you leave the page. It also keeps the last three older copies, taken every five minutes, listed in the Save sheet. Saves from older versions (localStorage key `transit-game-save-v1`) are moved across automatically. Backup files are the same JSON (`exportSave`, `importSave` in `js/game.js`). Changing the save format needs a migration.
-- **PWA:** `manifest.webmanifest` and `sw.js` (network first). Bump the `CACHE` name in `sw.js` and add any new file to its `FILES` list whenever files change.
+- **Planes:** airports cost 20M (15k a day), planes 15M (60k a day), route track almost nothing, fares 20% of the normal per-km fare. Drawn as dashed straight lines, not bundled. An airport's 25 km reach counts only for flights and long-distance trips; everyday trips use ground reach (v71, otherwise one bus at an airport carried a whole city).
+- **Ferries:** the game has no water map. You place ferry stops yourself; a new ferry stop with no ferry terminal and no water within 600 m gets a warning, not a block (`checkWater`).
+
+### Vehicle types (v68)
+
+One type per line for the whole fleet (`line.tier`, `TIERS[mode]`; `vehCap`, `vehPrice`, `vehDay`, `setTier`). Switching buys the new fleet and sells the old one at half price. New lines start on the base type (marked).
+
+- Bus: midibus 45, single-decker 80 (base), double-decker 100, bendy 130, double bendy 180
+- Coach: midi 35, coach 50, double-deck 80
+- Tram: 30 m 150, 40 m 200, 55 m 300, two coupled 400
+- Light rail: 2/3/4 cars 260/400/530
+- Metro: 4/6/8/10 cars 550/800/1100/1350
+- Commuter rail: 3/6/8/12 cars 350/600/800/1200
+- Intercity: 5/9/12 cars 400/700/900, double-deck pair 1100
+- Ferry: water bus 100, passenger ferry 300, large 800, cruise ferry 1800
+- Plane: Embraer E175 88, 737-800/A320 180, 737 MAX 10/A321neo 220, A330/787 300, A380 520
+
+## Lines
+
+- **Automatic names (v84):** a line without a name of your own is named after its ends with a mode tag: `[IC] Dublin - Galway` (different towns), `[BUS] Dublin Abbey Street - Brackenstown Road` (same town: town plus end stops), `[M] Madrid loop`, flights by ICAO code `[PLANE] EIDW - LEMD`. Tags: BUS, TRAM, LR, M, CR, IC, C, F, PLANE. Names update as the line changes, max 40 characters (`autoLineName`, `updateAutoNames` in `js/game.js`). Towns come from Nominatim (`s.town`), airport codes from OpenStreetMap (`s.icao`): a new airport stop gets its code through real-stop snapping, older airports get a code-only lookup when a flight needs it. No airport database needed. Typing a name sets `autoNamed = false`; saving an empty name switches automatic naming back on. Until the town is known, a line shows its colour name ("Green line") or Line N.
+- **Colours:** 20 swatches plus a custom picker (`PALETTE`, `setLineColor`). **No clashes at a stop (v77):** a line whose colour the game picked (`autoColor`) changes colour when it shares a stop with a line of the same colour (`fixLineColor` in `js/sim.js`). A colour you picked never changes. Lines in the same branch family are ignored by this check.
+- **Loops (v65):** stored as the first station repeated at the end (`A B C D A`), so routing, lengths and drawing need no special case (`isLoop`, `stopCount`, `openLoop`). A loop can't be extended (use Insert a stop); removing the joining stop moves the join; a loop keeps 3+ stops. Opening refunds half the closing track. Vehicles go round, half each way.
+- **Branches (v85):** a branch is its own line (own vehicles, riders and vehicle type) that runs over part of its main line and then goes its own way, like the Piccadilly line to Heathrow and Uxbridge. `S.createBranch(state, lineId, stationId, 'start'|'end')` copies the shared stops with the split stop last, sets `branchOf` to the family's main line, same colour, 2 vehicles. It is drawn on top of the main line where they share track (`group` in `layoutLines`), pays nothing extra for shared track and platforms (`sharedWithParent` counts the main line and older branches), always extends from its own end (`pickEnd`), can't be reversed, and shares colour changes with the family. Not for flights, loops or at an end stop. Deleting the main line makes its branches ordinary lines. The line panel shows "Branch of …" and lists branches.
+- **Walking interchanges (v67):** stops on working lines within 350 m that don't share a line are joined for riders: 5-minute change plus the walk at 80 m a minute (`walkLinks`, `BAL.walkM`, `BAL.walkSpeed`). Drawn as dotted white lines and listed in the stop panel.
+- **Lines list:** search, sort (oldest, newest, name, profit, riders, most crowded, stops, length, vehicles), filter by mode, country and status (crowded, overloaded, losing money, nearly empty, hit by an event, unfinished). Choices remembered in this browser.
+
+## Stops, real stops and landmarks
+
+- **Station names:** nearest street from Nominatim, one request a second; only coordinates are sent. Country and town come with it. Names you type are kept (`custom`).
+- **Real stops (v73):** a new stop on a line looks up the nearest real stop of that mode on OpenStreetMap (bus 120 m, tram 150 m, stations 300–500 m, ferry terminals 600 m, airports with an IATA code 15 km; `STOP_TAGS`, `stopQuery`, `pickStop` in `js/osm.js`), moves onto it if spacing allows (`canMoveTo`) and takes its name (`s.real`). Switch: Menu > Building > Use real stops. **Use real stops for all my stops** (v74) does the whole network, one request per map area (`stopsBoxQuery`, `startRealAll`). Typed names are never replaced.
+- **Landmarks (v73):** stadiums, theme parks, zoos, shopping centres, museums, sights with a Wikipedia article, universities and hospitals load in the background for every area with data (`landmarkQuery`, `parseLandmarks`, `pumpLandmarks`, `state.landmarks`). Visitor landmarks add job-like demand (`LANDMARK` weights). Icons from zoom 13, listed as Nearby in the stop panel. A landmark counts as served with a stop within 400 m.
+
+## Follow a passenger, cities, undo (v86)
+
+- **Follow a passenger:** `S.samplePassenger(state, sid, kind, rnd)` picks someone living near the stop (a home block whose nearest ground stop it is, weighted by residents; airport-only stops use the 25 km reach), then where they go: an everyday trip to a job block (same gravity model as the day's calculation, `kind = 'local'`) or a long trip to a station 25 km+ away (long-distance and air falloff, `'long'`); `'any'` picks everyday 85% of the time. The route is the quickest one over the network with the same ride times, waits, 5-minute changes and walking interchanges as `computeNetwork` (own graph, binary-heap Dijkstra). Returns legs (line, stops, km, minutes, peak load), changes, walking at both ends (over 2 km counts as a lift or taxi at about 25 km/h) and door-to-door time. The panel (`sheetTrip`) lists the trip step by step and warns when a leg is over 100% full; the map (`drawTrip`) shows the legs along their lines' own bends (`legPath`), dashed walks, a home pin, a destination pin (landmark icon when the destination is a landmark) and a yellow dot travelling the whole trip every 9 s. Buttons: Another passenger, Everyday trip, Long trip. About 0.2 s on a day-1173 save on a PC.
+- **City pages:** stops are grouped by country and town from Nominatim (`s.cc`, `s.town`; stops still waiting for their lookup are counted separately). `computeNetwork` now also returns `stats.near[sid]` (residents and jobs whose nearest ground stop it is), `stats.from[sid]` and `stats.to[sid]` (riders a day starting and ending there). **Cities** (Stats) lists places by trips a day with search; a city page shows residents and jobs near its stops, trips by people living there and trips coming in, stops, left behind, modes, its lines busiest first (riders and profit, tap to open), the 5 busiest stops, landmarks served (stop within 400 m) and Show on map (`cityList`, `sheetCities`, `sheetCity`).
+- **Undo:** after every change (`afterChange` → `undoTrack`) the game compares a signature of the stations and lines (ids, stops, bends, vehicles, type, mode, colour, own name, branch) and, if it changed, keeps a copy of how they were before plus the cost (balance change since the last mark; new days and goal rewards move the mark, `undoMark`). Undo (`doUndo`) restores stations and lines, gives the money back (vehicles at full price), keeps station names found since, and says what it undid ("Vehicles on [M] Lisbon Linha Verde: 10 → 12 (€3.50M back)"). Up to 30 steps, in memory only (starts fresh when a game is opened).
+
+## Demand and the simulation (`js/sim.js`)
+
+- A daily aggregate model, not per vehicle. Everyday trips follow a gravity model between home and job blocks (about 4 km falloff); trips are routed with Dijkstra over the network with wait, transfer and walking penalties. Peak capacity limits what a line carries. Income is fares; costs are vehicles, track, platforms and maintenance.
+- **Long-distance trips** of 25 km or more between stations (120 km falloff).
+- **Air demand** (v41): between stations served by plane lines, trips of 300 km or more, 1,500 km falloff, 0.4% of residents a day, an airport counts homes and jobs within 60 km as its destination. Feeder lines to an airport add flights.
+- **True distances:** the map is Web Mercator; `mScale(state, y)` gives metres per pixel at any latitude, and all lengths, costs and catchments use it. Game coordinates are map pixels at zoom 14.
+- **Growth:** logistic. A block can reach 2x its size when it appeared (`BAL.growthCap`), 1.5x more with a working stop in reach. Blocks from saves before v50 are frozen; **Cities that grew too big** (Menu, old saves only) scaled oversized areas down once (v51).
+- **Speed:** blocks sharing a ~500 m square and the same stop are added up before the gravity sum (v63); the calculation runs in a Web Worker (`js/worker.js`, v75) with blocks packed into one Float64Array, and falls back to the page when workers are unavailable (the Claude test build, file://) or after 25 s. The day bar waits until the numbers are in.
+
+## Map data loading (`js/osm.js`, `js/game.js`)
+
+- The world is cut into chunks of about 9 km, each loaded as four quarters (about 3.6 km). Each quarter is saved as soon as it arrives (`state.parts`); a chunk counts as loaded when all four are in (`state.chunks`). A quarter that times out or is too heavy is cut into four again, three levels deep.
+- **Servers:** overpass-api.de, overpass.kumi.systems (old name of private.coffee), overpass.private.coffee, z.overpass-api.de, and ovp.dresel.systems with one endpoint per continent: `/api` Europe, `/api-as` Asia (Levant, Gulf, India, east and south-east Asia), `/api-na` Mexico, USA, Midwest, east coast and Florida, `/api-af` Africa (not right next to Spain), `/api-sa` South America, `/api-oc` Australia and New Zealand. A square goes to a regional server only if it lies fully inside one of its boxes (`OVERPASS`, `serversFor`). Requests are hedged across servers; the first good answer wins. Russian servers are left out.
+- **Time limits:** 100 s on the server, 125 s in the browser (`REQ_SERVER_S`, `REQ_CLIENT_MS`).
+- **Trouble:** a network failure or busy answer from every server pauses loading for 45 s, then 90 s, up to 3 min (`coolUntil`, `noteServerResult`); only time-outs and "too heavy" answers split a square. Error pages in XML or HTML are read and reported (v78).
+- **Map data card** (Menu): areas loaded around your stops with a progress bar, a full scrolling "Missing data near" list (tap a stop to load it first), live readout of the running area (which quarter, seconds, attempt, each server's last answer, cooldown), failed and skipped areas. Buttons: **Load data around my stops**, **Load the centre of each stop first (airports first)**, **Skip this area**, **Try the skipped areas again**. Loading speed Careful 1 / Normal 2 / Fast 3 areas at once.
+- Panning at zoom 13 or closer loads what is on screen when the queue is not running. Dashed squares are loaded, dark squares not yet.
+
+## Goals, events, achievements (`js/goals.js`)
+
+- **Goals:** three active at once, paid in money. 48 types in four kinds: 25 build, 10 numbers, 7 contracts (time-limited, no penalty if missed, e.g. serve the marked busy area within 50 km), 6 challenges (e.g. every line in profit, lean network with every line at least 25% full). Targets scale with the network, rewards with daily profit. Every goal can be skipped for free. The last 12 types you finished, missed or skipped are avoided while others fit (`G.recent`). Recently missed contracts are listed.
+- **Seasons:** a year is 120 days. Summer +6% riders, winter −8%.
+- **Events:** about one every 10 days, at most two at once. 34 types: 13 bad (strike, fuel prices, storm, flooding, signal failure…), 12 good (festival, big match, tourist boom, subsidy…) and 9 at landmarks you serve (cup final, stadium concert, blockbuster exhibition, baby animal at the zoo, big sales…). One-off bills never take more than 25% of your balance. `CATALOGUE`, `fx(state)`, `lmEvent`.
+- **Achievements:** 97 permanent badges (passengers, riders, profit, savings, lines, stops, countries, continents, coverage, time, goals, network one-offs, fleet, distance, landmarks, real names). Kept in `state.ach` (`ACH`, `checkAch`, `achList`). Three or more at once show as one message.
+
+## Saving (`js/storage.js`, `js/game.js`)
+
+- IndexedDB (falls back to localStorage, then memory). Autosave after every change, every 20 s, at the end of each day and when leaving. Three older copies every five minutes, listed in the Save sheet; on a full phone they are deleted and the save retried (`freeSnapshots`).
+- **Packed saves (v82):** blocks stored as short lists under `state.bk`, landmarks under `state.lk`, `state.pk = 1` (`packData`, `unpackData`, `parseSave`). Backups download as `.json.gz`; loading accepts `.json` and `.json.gz`. Old saves load as before. Changing the save format needs a migration.
 
 ## Files
 
-- `index.html`, `style.css` page and styling
-- `js/routing.js` auto-routing and parallel line bundling
-- `js/sim.js` rules, costs, demand, growth, daily economy
-- `js/goals.js` seasons, random events and goals
-- `js/storage.js` saving (IndexedDB)
-- `js/osm.js` converts OpenStreetMap data into homes and jobs
-- `js/game.js` map, drawing, input, interface, saving, start screen
-- `tests/test.js` run with `node tests/test.js` (routing, bundling, economy over 40 days, extending lines, bankruptcy, OpenStreetMap conversion)
-- `vendor/leaflet` the map library (BSD licence)
-- `manifest.webmanifest`, `sw.js`, `icons/`, `.nojekyll` PWA and hosting
+- `index.html`, `style.css`: page and styling
+- `js/routing.js`: 45°/90° auto-routing, parallel line bundling (branch families share a group)
+- `js/sim.js`: modes, vehicle types, costs, demand, routing of riders, growth, lines, loops, branches
+- `js/goals.js`: seasons, events, goals, achievements
+- `js/osm.js`: OpenStreetMap queries and conversion into homes, jobs, real stops and landmarks
+- `js/worker.js`: background daily calculation
+- `js/storage.js`: saving
+- `js/game.js`: map, drawing, input, panels, data loading, saving, start screen
+- `tests/test.js`: run `node tests/test.js` (routing, economy, loops, walking, tiers, achievements, real stops, landmarks, events, colours, airport reach, branches, follow a passenger, per-stop numbers)
+- `vendor/leaflet`: map library (BSD licence)
+- `manifest.webmanifest`, `sw.js`, `icons/`, `.nojekyll`: app and hosting. Add any new file to `FILES` in `sw.js`.
 
 ## Put it on GitHub Pages
 
-1. Upload everything in this folder to the root of the repo (the files themselves, not a folder containing them).
-2. Repo **Settings > Pages**, set the source to the `main` branch, folder `/ (root)`.
-3. After a minute the game is live at `https://<username>.github.io/<repo>/`.
-4. On a phone or desktop Chrome, use **Install** or **Add to Home Screen** to get it as an app.
+1. Upload everything in this folder to the root of the repo (the files, not a folder containing them).
+2. Repo Settings > Pages: `main` branch, folder `/ (root)`.
+3. The game is live at `https://<username>.github.io/<repo>/`. Install it from Chrome as an app.
 
-If a new version does not show up, close and reopen the app once, or clear site data.
+If a new version doesn't show up, close and reopen the app once.
 
 ## Test build in Claude
 
-A single-file copy of the game is published as an artifact for quick testing. It cannot reach the internet from inside the preview, so it uses a grid instead of map tiles, a generated city, and no station names. Real data and the real map only work on the GitHub version.
+A single-file copy is published as an artifact for quick checks. It can't reach the internet, so it uses a grid instead of map tiles, a generated city, no station names, and calculates on the page.
 
-## Status
+## Known limits
 
-Done: auto-routing and bundling, economy, unlocks, growth, saves, PWA, mobile layout, OSM station names, extending lines at both ends, real homes and jobs from OpenStreetMap.
+- No water map: lines can cross water for free and ferries aren't restricted to water (shore warning only).
+- Growth adds generated blocks near existing demand; it doesn't follow real city expansion.
+- Very large networks (day 1173: 54 lines, 166k blocks, 7,432 landmarks) are heavy on phones; the worker and packed saves keep it playable.
+- Ideas not chosen yet: tube map view, network timelapse, daily newspaper, express services, through-running, station sizes, fares, line history.
 
-Not verified: the live Overpass requests (start and panning). It was tested only with a fake response. If the first real run falls back to a generated city, the query in `js/osm.js` (`buildQuery`) is the first place to look.
+## Version history (short)
 
-## Known limits and ideas for next
-
-- The game does not know about water, so lines can cross rivers for free. Ferries work but are not restricted to water.
-- Growth adds generated blocks near existing demand. It does not yet follow real city expansion.
-- **Growth ceiling (v50):** every home and job block used to compound by about 0.5% a day (about 1% a day near a working stop) with no limit, which made old cities enormous. Now growth is logistic: a block can reach `BAL.growthCap` (2x since v52, it was 4x in v50 and v51) of the size it had when it appeared, 50% more while a working stop is within reach (`BAL.growthServedBonus`), and slows down as it approaches that. Saves from before v50 are converted the first time a day ends: every existing block is frozen where it is (`cap: 0`, `state.gv = 2`); only blocks that appear after that (new chunks, growth spawns) get a ceiling and grow. New games have `state.gv = 2` from the start.
-- **Scale back (v51):** on a converted save (`state.legacy`) the Menu shows **Cities that grew too big**. Map areas (chunks) whose blocks average more than 1.5x the typical area (median chunk average, floors 150 people and 40 jobs per block) are scaled down to that level, homes and jobs separately, keeping their shape; other areas are untouched. Afterwards the frozen blocks may grow again up to `growthCap` times (2x) their new size. v52 fixed a bug where pressing the button before any day had passed after the update left every block frozen (`state.rbg`, a pop-0 block with jobs, a NaN guard in `grow`). It asks first, tested on a day-427 save (15.8M residents to 2.5M, profit about 6x lower). `rebalancePlan`, `rebalanceNow` in `js/game.js`; `state.rb` marks it done. `grow` in `js/sim.js`, test in `tests/test.js`.
-- Everyday trips are local (about 4 km falloff). A separate long-distance component covers trips of 25 km or more between stations.
-- Every loaded chunk adds up to a few hundred blocks to the save and to the daily calculation. Very large networks will get slower. v43 sped the daily calculation up about 4x (day 344 save, 13,759 blocks: 1.7 s down to 0.4 s): the home-to-job gravity loop in `computeNetwork` uses flat arrays and numeric cell keys, adds up per destination stop before touching the trip table, and skips map cells more than 6 falloff lengths away (changes riders by about 0.005%); `nearestReach` rejects far stops with a box check; `endDay` reuses the stats from the last change instead of calculating twice. Next step if it is still slow: run the calculation in a Web Worker.
-- Ideas: ferries and water crossings, line colours and renaming, per-line profit view, bigger map radius, a second city per save, sounds.
-- Map tiles are from CARTO (dark basemap, needs a free key) or OpenStreetMap, data © OpenStreetMap contributors.
-
-
-## Transport modes (phase 1)
-- Bus, Tram, **Light rail** (unlock 50,000 total passengers), Commuter rail (100,000), Metro (300,000), **Intercity rail** (1,500,000, 160 km/h, stops at least 8 km apart).
-- **Ferry** (unlock 40,000, 25 km/h, cheap track) is playable, but the game does not know where water is: you place ferry stops on water or shore yourself, and any line can still cross water for free. A real water map (OSM water polygons, coastlines, bridges) enforcing this is a possible phase 2.
-- **Coach** (unlock 75,000 total passengers, 70 km/h, 50 seats, stops at least 5 km apart): cheap long-distance road service between towns. Fares and costs are close to bus levels, so it earns mostly from trips of 25 km or more.
-- **Plane** (unlock 3,000,000 total passengers, 650 km/h, 180 seats): stops are airports at least 150 km apart. Flights are drawn as dashed straight lines (no 45° bends, not bundled with other lines, no bend flipping). An airport collects passengers from 25 km around it (`catchM`), far more than any other mode, because people travel a long way to reach one. Airports (20M each, 15k/day) and planes (15M, 60k/day) are expensive, the route itself costs almost nothing (3k/km), and fares are 20% of the normal per-km fare (`fareMult` in `MODES.plane`), so planes are a late-game investment that pays back in roughly 50 days on a busy route. Straight lengths come from `edgeLenFor` in `js/sim.js`; `MODES.<mode>.straight` switches routing and distances.
-- **Long-distance demand**: trips of 25 km or more between far-apart places appear once stations exist at both ends. Existing mode economics are unchanged.
-- **Air demand** (v41): flights have their own demand block in `computeNetwork`, because the ground long-distance model falls off with a 120 km scale and shares trips out over every town 25 km or more away, so a 1,500 km flight got almost nothing once the towns around the airports had loaded. Air demand runs between stations served by a plane line, only for trips of 300 km or more (`airMinM`), with a 1,500 km distance scale (`airGravityM`), 0.4% of residents flying per day (`airRate`), and an airport counts the jobs and homes within 60 km (`airMetroM`) as the place you are flying to. Any station on your network can be an origin, so feeder lines to an airport add flights. Regression test in `tests/test.js`.
-
-
-## Goals, events and seasons (`js/goals.js`)
-- **Goals** (dock button): three active at once, paid in money when done. A new one appears as soon as one finishes. Four kinds, 30 goal types in all:
-  - *Build*: a line of N km, lines in N separate places (not joined by a line, 15+ km apart), lines in N countries (country comes from the stop names via Nominatim, old stops are filled in on load), N lines at once, open a line of a newly unlocked mode, a hub (one stop served by N working lines), N stops in total, N different modes at once, a line with N stops, one line that crosses a border, a line of N km in a chosen mode (tram 6 km up to plane 600 km), naming N stops yourself.
-  - *Numbers*: total passengers, riders per day, profit per day, savings, fleet size (ten more vehicles than now), residents and jobs within reach of a stop, riders on one line.
-  - *Contracts* (time limited, no penalty if missed): put a stop within 400 m of a marked busy area (gold ring on the map, "Show on map" button), reach a rider target within 15 days, reach a savings or daily profit target within 20 days, or open 8 new stops within 15 days.
-  - *Challenges*: a bus-only profit target, one star line with a profit target, every line in profit at the same time (3+ lines), an airline goal (riders per day on one plane line, only once you have a plane line), and leaving fewer than N people behind per day. The old "no crowding" challenge was removed because it could be impossible at the vehicle cap; saves that still have it drop it without reward or penalty.
-  - Missed contracts are listed under "Recently missed" in the Goals sheet (last 5 shown, 25 kept).
-  - Every goal has a **Skip** button (free). A different goal takes its place and the skipped type does not return straight away.
-  - Targets scale with the current network and rewards scale with daily profit.
-- **Seasons**: a game year is 120 days. Summer +6% riders, winter -8%.
-- **Events** (about one every 10 days, at most two at once, never two of the same type at once, only once you have a working line). 25 types, plus 9 at real landmarks since v75:
-  - *Bad (13):* strike (line stops, 3 days), fuel prices (+50% costs), station closed, storm (-35% demand), flu wave (-20% demand), fare dodging (-15% fares), taxi price war (-12% demand), breakdowns (one line -40% capacity), signal failure (a non-bus line -50% capacity), road works (all bus and tram lines -25% capacity), driver shortage (all lines of one mode -20% capacity), flooding (two stops closed), vandalism (one-off repair bill).
-  - *Good (12):* festival, big match, concert, market days, city marathon (all create a rush ring around one of your stops), Christmas market (winter only), beach weather (summer only), tourist boom (+20% demand), back-to-work week (+15% demand), cheap fuel (-20% costs), government subsidy and sponsor deal (one-off cash).
-  - One-off cash amounts scale with your daily profit. A bad bill never takes more than 25% of your balance.
-- Implementation: the event catalogue is the `CATALOGUE` table in `js/goals.js`, which registers hooks with `setHooks` in `js/sim.js`. `fx(state)` returns today's demand and cost multipliers, striking lines, closed stops and rush areas, which `computeNetwork` and `reachList` use. State is kept in `state.ev` and `state.goals` (old saves get them automatically).
-
-
-## Loading data in dense cities
-- One chunk (about 9 km square) is requested at a time, nearest to the screen centre first.
-- Up to three Overpass servers are used. The second joins after 7 seconds if the first has not answered, or at once if the first errors. The first good answer wins and the rest are cancelled. An answer that says the query timed out counts as a failure, so partial data is never saved as a finished chunk.
-- From v47 every chunk is requested as four smaller squares from the start (about 3.6 km each, fewer timeouts on dense cities). A square that still fails is cut into four again, and again, three levels in all (down to about 1 km); the chunk grid itself is unchanged, so saved areas stay valid. Earlier versions asked for the whole chunk first and only cut it up after a failure. Tested only against a fake server that rejects squares over about 3 km: all chunks loaded.
-- **Network trouble (v48):** a "Failed to fetch" / no connection / server busy answer from all three servers means the problem is the network or the servers, not that the square is too heavy, so the square is no longer cut up (that multiplied failing requests). Instead loading pauses for 45 s, then 90 s, up to 3 min (`coolUntil`, `waitCool`, `noteServerResult` in `js/game.js`), the Map data card says so, and the pause resets after the first good answer. Only real time-outs and "too heavy" answers split a square.
-- (Older text) If a whole chunk is too heavy for the server (typical for Lisbon, Paris, London), it is cut into four smaller squares, and each of those into four again if needed. Pieces that worked are remembered, so a retry only repeats the pieces that failed. Elements that appear in two pieces are counted once.
-- The error toast now says why it failed (server busy, too heavy for the server, timed out). Failed chunks are retried after 90 seconds.
-- Not verified against the live servers, only against fake ones that reject large squares.
+- v41 air demand · v43 4x faster calculation · v47–v48 smaller squares, network pauses · v49 150 vehicles per line · v50–v52 growth ceiling and scale back · v53 live loading readout · v54 longer time limits · v55 centre of each stop first · v56 quarters saved as they finish · v57 busy-area goal within 50 km · v58–v59, v70 catchments · v60 full stop list · v61–v62, v79, v81 more servers and continent servers · v63 phone storage fix, faster gravity · v64 40-character line names · v65 loops · v66 12 more goal types · v67 walking interchanges · v68 vehicle types · v69 achievements · v71 airport reach for flights only · v72 naming goal checks at once · v73 real stops, landmarks · v74 real stops for all stops, ferry shore check · v75 background calculation, landmark events · v76 find a place · v77 no colour clashes · v78 server error pages · v80 per-server readout · v82 smaller saves · v83 more goals and badges · v84 automatic line names · v85 branches · v86 follow a passenger, city pages, undo

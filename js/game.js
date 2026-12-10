@@ -62,7 +62,7 @@
       var segs = R.buildSegments(pts, L.flips, straight);
       var base = R.buildBasePath(pts, L.flips, straight);
       if (straight) { next.set(L.id, { segs: segs, base: base, path: base, len: R.pathLength(base), baseLen: R.pathLength(base), t: t }); return; }   // flights are not bundled with other lines
-      items.push({ id: L.id, base: base });
+      items.push({ id: L.id, base: base, group: L.branchOf || L.id });   // v85: branches are drawn on top of their main line
       next.set(L.id, { segs: segs, base: base, path: null, len: 0, baseLen: R.pathLength(base), t: t });
     });
     var lay = R.layoutLines(items, spacing);
@@ -457,6 +457,7 @@
     drawLandmarks();
     drawWalks();
     drawStations();
+    drawTrip();
   }
 
   function resizeCanvas() {
@@ -498,6 +499,14 @@
     updateView();
     var g = toGame(cp.x, cp.y), hit = stationAt(cp);
     if (ui.editing) return editTap(g, hit);
+    if (ui.branchPick) {   // v85: choosing where a branch leaves the line
+      var BL = S.lineById(state, ui.branchPick);
+      if (!BL) { ui.branchPick = null; renderBanner(); return; }
+      if (!hit || BL.stations.indexOf(hit.id) < 0) { toast('Tap a stop on ' + lineRaw(BL), 2500); return; }
+      var bi = BL.stations.indexOf(hit.id);
+      if (bi === 0 || bi === BL.stations.length - 1) { toast('That is an end of the line: just extend the line from there', 3500); return; }
+      ui.branchAt = hit.id; ui.sheet = 'branch'; renderSheet(); return;
+    }
     if (ui.tool === 'station') {
       if (hit) return selectStation(hit.id);
       var r = S.addStation(state, g.x, g.y);
@@ -517,7 +526,7 @@
 
   /* Which end of the line a new stop joins: the end nearest to where you tapped. */
   function pickEnd(L, g) {
-    if (L.stations.length < 2) return false;
+    if (L.stations.length < 2 || L.branchOf) return false;   // v85: a branch grows from its own end, the far side of where it leaves the main line
     var sMap = S.stationMap(state), a = sMap.get(L.stations[0]), b = sMap.get(L.stations[L.stations.length - 1]);
     return Math.hypot(a.x - g.x, a.y - g.y) < Math.hypot(b.x - g.x, b.y - g.y);
   }
@@ -578,6 +587,9 @@
     var L = state && S.lineById(state, ui.selLine);
     if (!L || !/^#[0-9a-fA-F]{6}$/.test(c)) return;
     L.color = c.toUpperCase(); L.autoColor = false; ui.pickingColor = false;   // your own choice is never changed automatically
+    var root = L.branchOf ? S.lineById(state, L.branchOf) : L;   // v85: a line and its branches share one colour
+    state.lines.forEach(function (o) { if (o === root || (root && o.branchOf === root.id)) { o.color = L.color; o.autoColor = false; } });
+    relayout();
     renderSheet(); renderBanner(); updateHud(); scheduleSave();
   }
 
@@ -607,8 +619,8 @@
   /* ---------- v73: real stops ---------- */
   var realQ = [], realBusy = false;
   function queueReal(id, mode, manual) {
-    if (!manual && !ui.view.snap) return;
-    realQ.push({ id: id, mode: mode, manual: !!manual });
+    if (!manual && !ui.view.snap && manual !== 'code') return;
+    realQ.push({ id: id, mode: mode, manual: manual === true, codeOnly: manual === 'code' });
     pumpReal();
   }
   function modeOfStation(id) {
@@ -619,7 +631,7 @@
   function pumpReal() {
     if (realBusy || !realQ.length || !state) return;
     var job = realQ.shift(), st = state, s = S.stationMap(st).get(job.id);
-    if (!s || (s.custom && !job.manual)) return pumpReal();
+    if (!s || (s.custom && !job.manual && !job.codeOnly)) return pumpReal();
     var ll = map.unproject(L.point(centerPx.x + s.x, centerPx.y + s.y), Z), t = TGOsm.STOP_TAGS[job.mode] || TGOsm.STOP_TAGS.any;
     var dLat = t.r / 111320, dLng = t.r / (111320 * Math.cos(ll.lat * Math.PI / 180));
     realBusy = true;
@@ -644,6 +656,10 @@
     return ok;
   }
   function applyReal(st, s, job, r, silent) {
+    if (job.codeOnly) {   // v84: only the airport code was wanted, for an automatic line name
+      s.icao = (r && r.icao) || ''; scheduleSave(); updateAutoNames(); return { named: false, moved: false };
+    }
+    if (r && r.icao) s.icao = r.icao;
     if (!r) {
       if (job.manual) toast('No real stop found near ' + s.name, 3500);
       else if (job.mode === 'ferry' && !silent) checkWater(st, s);
@@ -791,7 +807,7 @@
     if (nameBusy || !nameQueue.length || !state) return;
     var st = state, id = nameQueue.shift();
     var s = S.stationMap(st).get(id);
-    if (!s || (s.named && s.cc !== undefined)) return pumpNames();
+    if (!s || (s.named && s.cc !== undefined && s.town !== undefined)) return pumpNames();
     nameBusy = true;
     var ll = map.unproject(L.point(centerPx.x + s.x, centerPx.y + s.y), Z);
     fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=17&addressdetails=1&lat=' + ll.lat.toFixed(6) + '&lon=' + ll.lng.toFixed(6))
@@ -800,13 +816,15 @@
       .catch(function () {
         s.nameTries = (s.nameTries || 0) + 1;
         if (s.nameTries < 3) setTimeout(function () { if (st === state) queueName(id); }, 8000);
+        else if (s.town === undefined) s.town = '';
       })
       .then(function () { setTimeout(function () { nameBusy = false; pumpNames(); }, 1100); });
   }
   function applyName(st, s, j) {
     var a = (j && j.address) || {};
     s.cc = String(a.country_code || '').toUpperCase(); s.country = a.country || '';
-    if (s.named) { scheduleSave(); return; }                 // only the country was missing, keep the name
+    s.town = a.city || a.town || a.village || a.municipality || a.hamlet || '';   // v84: used for automatic line names
+    if (s.named) { scheduleSave(); updateAutoNames(); return; }                 // only the country was missing, keep the name
     var base = a.road || a.pedestrian || a.footway || a.cycleway || a.path || a.neighbourhood || a.suburb || a.quarter || a.village || a.town || a.city_district || a.hamlet;
     if (!base) { s.named = true; return; }
     var area = a.suburb || a.neighbourhood || a.quarter || a.city_district || '';
@@ -821,6 +839,7 @@
     s.name = name.length > 28 ? name.slice(0, 27) + '…' : name;
     s.named = true;
     scheduleSave();
+    updateAutoNames();
     if (ui.sheet === 'station') renderSheet();
   }
 
@@ -884,11 +903,18 @@
 
   /* ---------- state changes ---------- */
   function afterChange() {
+    undoTrack();
     relayout();
-    requestStats(function () { if (window.TGGoals) handleEvents(TGGoals.check(state)); });
+    updateAutoNames();
+    requestStats(function () { if (window.TGGoals) handleEvents(TGGoals.check(state)); undoMark(); });
     updateHud(); renderSheet(); renderBanner(); scheduleSave();
   }
   function handleEvents(events) {
+    var achs = events.filter(function (e) { return e.type === 'ach'; });
+    if (achs.length > 2) {   // v83: many at once (for example after an update adds new badges): one message instead of a pile
+      events = events.filter(function (e) { return e.type !== 'ach'; });
+      toast('🏆 ' + achs.length + ' new achievements: ' + achs.slice(0, 4).map(function (e) { return e.ach.title; }).join(', ') + (achs.length > 4 ? ' and more' : '') + '. See Goals > Achievements.', 7000);
+    }
     events.forEach(function (ev) {
       if (ev.type === 'unlock') toast(MODES[ev.mode].name + ' unlocked!', 4200);
       else if (ev.type === 'over') showOver();
@@ -904,9 +930,9 @@
 
   function dayEnd() {
     var events = S.endDay(state, { later: calc.ok });
-    handleEvents(events);
+    handleEvents(events); undoMark();
     if (state.balance < 0 && !state.over) toast('You are in debt. ' + (BAL.bankruptDays - state.negDays) + ' more day(s) and you go bankrupt', 4200);
-    if (calc.ok) requestStats(function () { if (window.TGGoals) handleEvents(TGGoals.check(state)); save(); });   // the new day's numbers come from the worker, then the goals are checked
+    if (calc.ok) requestStats(function () { if (window.TGGoals) handleEvents(TGGoals.check(state)); undoMark(); save(); });   // the new day's numbers come from the worker, then the goals are checked
     else save();
     updateHud(); renderSheet();
   }
@@ -951,8 +977,12 @@
       var L = S.lineById(state, ui.editing);
       if (!L) { b.className = 'banner hidden'; return; }
       b.className = 'banner';
-      b.innerHTML = '<span class="dot" style="background:' + L.color + '"></span><span class="btxt">' + lineName(L) + ' (' + MODES[L.mode].name.toLowerCase() + '). ' + (ui.insertMode ? 'Insert mode: tap the map or an existing station and it joins the nearest part of the line.' : (S.isLoop(L) ? 'This line is a loop. Use Insert a stop, or Open the loop in the line panel.' : 'Tap the map near either end of the line to extend it, or tap an existing station. Tap the stop at the other end to close it into a loop.')) + '</span>' +
+      b.innerHTML = '<span class="dot" style="background:' + L.color + '"></span><span class="btxt">' + lineName(L) + ' (' + MODES[L.mode].name.toLowerCase() + '). ' + (ui.insertMode ? 'Insert mode: tap the map or an existing station and it joins the nearest part of the line.' : (L.branchOf ? 'Branch: tap the map or a station and it is added after ' + esc(S.stationMap(state).get(L.stations[L.stations.length - 1]).name) + '.' : S.isLoop(L) ? 'This line is a loop. Use Insert a stop, or Open the loop in the line panel.' : 'Tap the map near either end of the line to extend it, or tap an existing station. Tap the stop at the other end to close it into a loop.')) + '</span>' +
         (ui.insertMode ? '' : '<button type="button" class="btn small" data-act="undo">Undo</button>') + '<button type="button" class="btn small primary" data-act="done">Done</button>';
+    } else if (ui.branchPick && state && S.lineById(state, ui.branchPick)) {
+      var BLn = S.lineById(state, ui.branchPick);
+      b.className = 'banner';
+      b.innerHTML = '<span class="dot" style="background:' + BLn.color + '"></span><span class="btxt">New branch of ' + lineName(BLn) + ': tap the stop where the branch leaves the line.</span><button type="button" class="btn small" data-act="branchcancel">Cancel</button>';
     } else if (ui.hint && state && !state.lines.length) {
       b.className = 'banner';
       b.innerHTML = '<span class="btxt">Welcome! Tap <b>Lines</b>, then <b>New line</b>, and tap the map to place stops. Orange and blue blobs show where people live and work.</span>';
@@ -967,9 +997,276 @@
 
   /* ---------- sheet ---------- */
   function colorName(L) { return COLOR_NAMES[L.color] || ('Line ' + (L.n || L.id)); }
+  /* ---------- v84: automatic line names ----------
+     A line without a name of your own is called after its ends, in your style: "[IC] Warszawa - Kraków", "[PLANE] EIDW - EGLL",
+     and inside one town "[BUS] Dublin Abbey Street - Brackenstown Road". The names update as the line changes. Renaming a line
+     yourself switches it off for that line; saving an empty name switches it back on. */
+  var MODE_TAG = { bus: 'BUS', tram: 'TRAM', lightrail: 'LR', metro: 'M', rail: 'CR', intercity: 'IC', coach: 'C', ferry: 'F', plane: 'PLANE' };
+  function shortName(n) { return String(n || '').replace(/\s*\(.*?\)\s*$/, '').replace(/…$/, '').trim(); }
+  function autoLineName(L) {
+    var n = L.stations.length; if (n < 2) return null;
+    var sm = S.stationMap(state), loop = S.isLoop(L), a = sm.get(L.stations[0]), b = sm.get(L.stations[loop ? n - 2 : n - 1]);
+    if (!a || !b) return null;
+    var tag = '[' + (MODE_TAG[L.mode] || L.mode.toUpperCase()) + '] ', ta = a.town || '', tb = b.town || '', nm;
+    if (L.mode === 'plane') nm = (a.icao || shortName(ta || a.name)) + ' - ' + (b.icao || shortName(tb || b.name));
+    else if (loop) nm = (ta || shortName(a.name)) + ' loop';
+    else if (ta && tb && ta !== tb) nm = ta + ' - ' + tb;
+    else {
+      nm = shortName(a.name) + ' - ' + shortName(b.name);
+      if (ta && (tag + ta + ' ' + nm).length <= 40) nm = ta + ' ' + nm;
+    }
+    nm = tag + nm;
+    return nm.length > 40 ? nm.slice(0, 39) + '…' : nm;
+  }
+  var autoAsked = {};
+  function updateAutoNames() {
+    if (!state) return;
+    var sm = S.stationMap(state), changed = false;
+    state.lines.forEach(function (L) {
+      if (L.name && !L.autoNamed) return;   // a name you typed yourself
+      if (L.stations.length < 2) return;
+      var loop = S.isLoop(L), ends = [L.stations[0], L.stations[loop ? L.stations.length - 2 : L.stations.length - 1]];
+      ends.forEach(function (id) {   // fetch what the name needs: the town (Nominatim) and, for planes, the airport code (OpenStreetMap)
+        var s0 = sm.get(id); if (!s0 || autoAsked[id + L.mode]) return;
+        if (s0.town === undefined) { autoAsked[id + L.mode] = 1; queueName(id); }
+        if (L.mode === 'plane' && s0.icao === undefined && state.source === 'osm') { autoAsked[id + L.mode] = 1; queueReal(id, 'plane', 'code'); }
+      });
+      var nm = autoLineName(L);
+      if (nm && nm !== L.name) { L.name = nm; L.autoNamed = true; changed = true; }
+    });
+    if (changed) { scheduleSave(); if (ui.sheet === 'line' || ui.sheet === 'lines') renderSheet(); renderBanner(); }
+  }
+
   function lineRaw(L) { return L.name || (COLOR_NAMES[L.color] ? COLOR_NAMES[L.color] + ' line' : 'Line ' + (L.n || L.id)); }
   function lineName(L) { return esc(lineRaw(L)); }
   function profitHtml(v) { return '<span class="' + (v < 0 ? 'neg' : 'pos') + '">' + (v < 0 ? '−' : '+') + ' ' + fmt(Math.abs(v)) + '</span>'; }
+
+  /* ---------- v86: follow a passenger ---------- */
+  function fmtMin(m) { m = Math.max(1, Math.round(m)); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60 ? (m % 60) + ' min' : ''); }
+  function fmtDist(m) { return m < 1000 ? Math.round(m / 10) * 10 + ' m' : (m < 10000 ? (m / 1000).toFixed(1) : Math.round(m / 1000)) + ' km'; }
+  function legPath(leg) {   // the leg drawn along its line, with the line's own bends
+    var L = S.lineById(state, leg.lid), sm = S.stationMap(state);
+    if (!L) return [];
+    var st = L.stations, a = leg.ids[0], b = leg.ids[1], i0 = -1, dir = 1;
+    for (var i = 0; i < st.length; i++) {
+      if (st[i] !== a) continue;
+      if (st[i + 1] === b) { i0 = i; dir = 1; break; }
+      if (i > 0 && st[i - 1] === b) { i0 = i; dir = -1; break; }
+    }
+    if (i0 < 0) return leg.ids.map(function (id) { return sm.get(id); });
+    var pts = [], fl = [], n = leg.ids.length - 1;
+    if (dir === 1) { for (var k = 0; k <= n; k++) pts.push(sm.get(st[i0 + k])); fl = L.flips.slice(i0, i0 + n); }
+    else { for (var k2 = 0; k2 <= n; k2++) pts.push(sm.get(st[i0 - k2])); fl = L.flips.slice(i0 - n, i0).reverse(); }
+    return R.buildBasePath(pts, fl, !!MODES[L.mode].straight);
+  }
+  function followPassenger(sid, kind) {
+    var t0 = Date.now(), res = S.samplePassenger(state, sid, kind || 'any');
+    if (!res.ok) { toast(res.msg, 4000); return; }
+    var sm = S.stationMap(state), path = [{ x: res.home.x, y: res.home.y }, sm.get(res.from)], parts = [{ kind: 'walk', pts: [{ x: res.home.x, y: res.home.y }, sm.get(res.from)] }];
+    var ci = 0;
+    res.legs.forEach(function (lg, i) {
+      if (i > 0) { var ch = res.changes[ci++]; if (ch && ch.at !== ch.to) parts.push({ kind: 'walk', pts: [sm.get(ch.at), sm.get(ch.to)] }); }
+      var lp = legPath(lg); var Ln = S.lineById(state, lg.lid);
+      parts.push({ kind: 'ride', color: Ln ? Ln.color : '#fff', straight: Ln && MODES[Ln.mode].straight, pts: lp });
+    });
+    parts.push({ kind: 'walk', pts: [sm.get(res.to), { x: res.dest.x, y: res.dest.y }] });
+    var all = []; parts.forEach(function (p) { p.pts.forEach(function (q) { all.push(q); }); });
+    res.parts = parts; res.all = all; res.len = R.pathLength(all); res.t0 = performance.now(); res.kindAsked = kind || 'any'; res.ms = Date.now() - t0;
+    ui.trip = res; ui.sheet = 'trip'; ui.selStation = null; renderSheet(); renderDock();
+    fitGame(all, true);
+  }
+  function fitGame(pts, padBottom) {
+    if (!pts.length) return;
+    var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    pts.forEach(function (p) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); });
+    var a = map.unproject(L.point(centerPx.x + x0, centerPx.y + y0), Z), b = map.unproject(L.point(centerPx.x + x1, centerPx.y + y1), Z);
+    var sh = $('sheet'), hb = padBottom && sh ? Math.min(sh.offsetHeight, V.h * 0.6) : 0;
+    map.fitBounds(L.latLngBounds(a, b), { paddingTopLeft: [40, 150], paddingBottomRight: [40, 40 + hb], maxZoom: 16, animate: true });
+  }
+  function drawTrip() {
+    var T = ui.trip; if (!T || ui.sheet !== 'trip') return;
+    ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    T.parts.forEach(function (p) {
+      var sp = p.pts.map(toScreen);
+      ctx.beginPath(); sp.forEach(function (q, i) { if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); });
+      if (p.kind === 'walk') { ctx.setLineDash([3, 6]); ctx.lineWidth = 3.5; ctx.strokeStyle = '#FFFFFF'; ctx.stroke(); ctx.setLineDash([]); }
+      else {
+        ctx.lineWidth = 15; ctx.strokeStyle = 'rgba(255,255,255,0.85)'; if (p.straight) ctx.setLineDash([16, 10]); ctx.stroke();
+        ctx.lineWidth = 9; ctx.strokeStyle = p.color; ctx.stroke(); ctx.setLineDash([]);
+      }
+    });
+    function pin(pt, fill, label) {
+      var q = toScreen(pt);
+      ctx.beginPath(); ctx.arc(q.x, q.y, 11, 0, 6.283); ctx.fillStyle = fill; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = '#fff'; ctx.stroke();
+      ctx.font = '13px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#fff'; ctx.fillText(label, q.x, q.y + 1); ctx.textAlign = 'left';
+    }
+    var lmk = T.dest.lm && (state.landmarks || []).find(function (l) { return l.id === T.dest.lm; });
+    pin(T.home, '#E0892B', '⌂');
+    pin(T.dest, '#2F7FD8', lmk ? TGOsm.LANDMARK[lmk.kind].icon : (T.kind === 'long' ? '★' : '▪'));
+    // the passenger, travelling the whole trip again and again (about 9 s a loop)
+    var f = ((performance.now() - T.t0) / 9000) % 1, P = R.pointAlong(T.all, f * T.len);
+    if (P) { var q = toScreen(P); ctx.beginPath(); ctx.arc(q.x, q.y, 7, 0, 6.283); ctx.fillStyle = '#FFE14D'; ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = '#25272A'; ctx.stroke(); }
+    ctx.restore();
+  }
+  function sheetTrip() {
+    var T = ui.trip; if (!T) return '';
+    var sm = S.stationMap(state), A = sm.get(T.from), B = sm.get(T.to);
+    var lmk = T.dest.lm && (state.landmarks || []).find(function (l) { return l.id === T.dest.lm; });
+    var where = lmk ? TGOsm.LANDMARK[lmk.kind].icon + ' ' + esc(lmk.name) : (T.kind === 'long' ? (B.town ? esc(B.town) : 'near ' + esc(B.name)) : 'work near ' + esc(B.name));
+    var h = head('One passenger', (T.kind === 'long' ? 'Long trip' : 'Everyday trip') + ' · ' + fmtMin(T.total) + ' door to door · ' + fmtDist(T.straightKm * 1000) + ' as the crow flies');
+    var rows = [];
+    rows.push('<li><span class="tico home">⌂</span><div><b>Lives near ' + esc(A.name) + '</b><br><span class="muted small">one of ' + num(T.home.pop) + ' people in this block</span></div></li>');
+    rows.push('<li><span class="tico walk">' + (T.walkIn > 2000 ? '🚕' : '🚶') + '</span><div>' + (T.walkIn > 2000 ? 'Gets a lift or a taxi ' + fmtDist(T.walkIn) : 'Walks ' + fmtDist(T.walkIn)) + ' to <b>' + esc(A.name) + '</b> <span class="muted small">' + fmtMin(T.inMin) + ', then waits about ' + T.wait + ' min</span></div></li>');
+    var ci = 0;
+    T.legs.forEach(function (lg, i) {
+      if (i > 0) {
+        var ch = T.changes[ci++];
+        if (ch) rows.push('<li><span class="tico walk">' + (ch.at !== ch.to ? '🚶' : '⇄') + '</span><div>' + (ch.at !== ch.to ? 'Walks ' + fmtDist(ch.walkM) + ' from ' + esc(sm.get(ch.at).name) + ' to <b>' + esc(sm.get(ch.to).name) + '</b>' : 'Changes at <b>' + esc(sm.get(ch.at).name) + '</b>') + ' <span class="muted small">' + fmtMin(ch.min) + '</span></div></li>');
+      }
+      var Ln = S.lineById(state, lg.lid); if (!Ln) return;
+      var crowd = lg.load > 1 ? ' <span class="neg small">' + Math.round(lg.load * 100) + '% full at peak: some people get left behind</span>' : (lg.load > 0.85 ? ' <span class="muted small">busy, ' + Math.round(lg.load * 100) + '% full</span>' : '');
+      rows.push('<li><span class="tico ride" style="background:' + Ln.color + '"></span><div><a href="#" data-act="gotoline" data-id="' + Ln.id + '"><b>' + lineName(Ln) + '</b></a><br>' + esc(sm.get(lg.ids[0]).name) + ' → <b>' + esc(sm.get(lg.ids[lg.ids.length - 1]).name) + '</b> <span class="muted small">' + (lg.ids.length - 1) + (lg.ids.length === 2 ? ' stop' : ' stops') + ', ' + fmtDist(lg.km * 1000) + ', ' + fmtMin(lg.min) + '</span>' + crowd + '</div></li>');
+    });
+    rows.push('<li><span class="tico walk">' + (T.walkOut > 2000 ? '🚕' : '🚶') + '</span><div>' + (T.walkOut > 2000 ? 'Goes the last ' + fmtDist(T.walkOut) + ' by taxi or local transport to ' : 'Walks ' + fmtDist(T.walkOut) + ' to ') + where + ' <span class="muted small">' + fmtMin(T.outMin) + '</span></div></li>');
+    h += '<ol class="trip">' + rows.join('') + '</ol>';
+    h += '<p class="muted small">The yellow dot is them. Picked the way the game picks trips: where people live, where the jobs are, and the quickest way over your network.</p>';
+    h += '<div class="btnrow"><button type="button" class="btn primary" data-act="tripagain" data-id="' + T.from + '">Another passenger</button>' +
+      '<button type="button" class="btn" data-act="tripkind" data-id="' + T.from + '" data-k="local">Everyday trip</button>' +
+      '<button type="button" class="btn" data-act="tripkind" data-id="' + T.from + '" data-k="long">Long trip</button>' +
+      '<button type="button" class="btn" data-act="tripstop" data-id="' + T.from + '">Back to the stop</button></div>';
+    return h;
+  }
+
+  /* ---------- v86: city pages ---------- */
+  var FLAG_OFF = 127397;
+  function flagOf(cc) { return cc && /^[A-Z]{2}$/.test(cc) ? String.fromCodePoint(cc.charCodeAt(0) + FLAG_OFF, cc.charCodeAt(1) + FLAG_OFF) : ''; }
+  function cityKey(s) { return (s.cc || '') + '|' + (s.town || ''); }
+  function cityList() {
+    var st = state.stats || {}, near = st.near || {}, from = st.from || {}, to = st.to || {}, wait = st.waiting || {};
+    var used = {}; state.lines.forEach(function (L) { if (L.stations.length >= 2) L.stations.forEach(function (id) { used[id] = 1; }); });
+    var map0 = new Map();
+    state.stations.forEach(function (s) {
+      if (!used[s.id] || s.town === undefined || !s.town) return;
+      var k = cityKey(s), c = map0.get(k);
+      if (!c) map0.set(k, c = { key: k, town: s.town, cc: s.cc || '', country: s.country || '', stops: [], pop: 0, jobs: 0, from: 0, to: 0, wait: 0 });
+      c.stops.push(s); var nr = near[s.id]; if (nr) { c.pop += nr[0]; c.jobs += nr[1]; }
+      c.from += from[s.id] || 0; c.to += to[s.id] || 0; c.wait += wait[s.id] || 0;
+    });
+    var out = []; map0.forEach(function (c) {
+      var ids = {}; c.stops.forEach(function (s) { ids[s.id] = 1; });
+      c.lines = state.lines.filter(function (L) { return L.stations.length >= 2 && L.stations.some(function (id) { return ids[id]; }); });
+      out.push(c);
+    });
+    return out.sort(function (a, b) { return (b.from + b.to) - (a.from + a.to); });
+  }
+  function sheetCities() {
+    var list = cityList(), q = (ui.cityQ || '').trim().toLowerCase();
+    var nt = state.stations.filter(function (s) { return s.town === undefined; }).length;
+    var h = head('Cities', list.length + ' places with working stops' + (nt ? ' · ' + nt + ' stops not looked up yet' : ''), 'stats');
+    h += '<input id="cityQ" class="search" type="search" placeholder="Find a city" value="' + esc(ui.cityQ || '') + '" autocomplete="off">';
+    h += '<div class="citylist">' + list.filter(function (c) { return !q || c.town.toLowerCase().indexOf(q) >= 0 || c.country.toLowerCase().indexOf(q) >= 0; }).map(function (c) {
+      return '<button type="button" class="cityrow" data-act="city" data-key="' + esc(c.key) + '"><span class="flag">' + flagOf(c.cc) + '</span><span class="cname"><b>' + esc(c.town) + '</b><span class="muted small">' +
+        c.lines.length + (c.lines.length === 1 ? ' line' : ' lines') + ' · ' + c.stops.length + (c.stops.length === 1 ? ' stop' : ' stops') + '</span></span><span class="cnum"><b>' + num(c.from + c.to) + '</b><span class="muted small">trips / day</span></span></button>';
+    }).join('') + '</div>';
+    return h;
+  }
+  function sheetCity() {
+    var c = cityList().find(function (x) { return x.key === ui.cityKey; });
+    if (!c) return head('City', 'No working stops here any more', 'cities');
+    var st = state.stats || { lines: {} };
+    var h = head(flagOf(c.cc) + ' ' + esc(c.town), esc(c.country || ''), 'cities');
+    h += '<div class="stats"><div><b>' + num(c.pop) + '</b><span>residents near your stops</span></div><div><b>' + num(c.jobs) + '</b><span>jobs near your stops</span></div>' +
+      '<div><b>' + num(c.from) + '</b><span>trips by people living here</span></div><div><b>' + num(c.to) + '</b><span>trips coming here</span></div>' +
+      '<div><b>' + c.stops.length + '</b><span>stops</span></div><div><b>' + num(c.wait) + '</b><span>left behind / day</span></div></div>';
+    var modes = {}; c.lines.forEach(function (L) { modes[L.mode] = (modes[L.mode] || 0) + 1; });
+    h += '<p class="muted small">' + Object.keys(modes).map(function (m) { return modes[m] + ' ' + MODES[m].name.toLowerCase(); }).join(' · ') + '</p>';
+    var lines = c.lines.slice().sort(function (a, b) { return ((st.lines[b.id] || {}).riders || 0) - ((st.lines[a.id] || {}).riders || 0); });
+    h += '<div class="muted small"><b>Lines</b> (busiest first)</div><div class="citylist">' + lines.map(function (L) {
+      var ls = st.lines[L.id] || { riders: 0, profit: 0 };
+      return '<button type="button" class="cityrow" data-act="gotoline" data-id="' + L.id + '"><span class="dot" style="background:' + L.color + '"></span><span class="cname"><b>' + lineName(L) + '</b><span class="muted small">' + MODES[L.mode].name + (L.branchOf ? ' branch' : '') + ' · ' + S.stopCount(L) + ' stops</span></span><span class="cnum"><b>' + num(ls.riders) + '</b><span class="small">' + profitHtml(ls.profit) + '</span></span></button>';
+    }).join('') + '</div>';
+    var busy = c.stops.map(function (s) { return { s: s, n: ((st.from || {})[s.id] || 0) + ((st.to || {})[s.id] || 0) }; }).sort(function (a, b) { return b.n - a.n; }).slice(0, 5);
+    h += '<div class="muted small"><b>Busiest stops</b></div><div class="citylist">' + busy.map(function (o) {
+      return '<button type="button" class="cityrow" data-act="gostop" data-id="' + o.s.id + '"><span class="cname"><b>' + esc(o.s.name) + '</b></span><span class="cnum"><b>' + num(o.n) + '</b><span class="muted small">trips start or end</span></span></button>';
+    }).join('') + '</div>';
+    var lms = []; (state.landmarks || []).forEach(function (l) {
+      var d = TGOsm.LANDMARK[l.kind]; if (!d) return;
+      for (var i = 0; i < c.stops.length; i++) { var s0 = c.stops[i]; if (Math.hypot(l.x - s0.x, l.y - s0.y) * S.mScale(state, s0.y) <= 400) { lms.push(d.icon + ' ' + esc(l.name)); break; } }
+    });
+    if (lms.length) h += '<p class="muted small"><b>Landmarks served (' + lms.length + ')</b>: ' + lms.slice(0, 12).join(' · ') + (lms.length > 12 ? ' and ' + (lms.length - 12) + ' more' : '') + '</p>';
+    h += '<div class="btnrow"><button type="button" class="btn primary" data-act="cityshow">Show on map</button></div>';
+    return h;
+  }
+
+  /* ---------- v86: undo ----------
+     After every change the game remembers how the stations and lines looked before it, and what it cost.
+     Undo puts them back and gives the money back (vehicles at full price). Station names found since are kept. */
+  var undo = { stack: [], cur: null, mark: 0 };
+  function undoSig() {
+    return JSON.stringify([state.stations.map(function (s) { return s.id; }), state.lines.map(function (L) {
+      return [L.id, L.stations, L.flips, L.vehicles, L.tier || 0, L.mode, L.color, L.autoNamed ? '' : (L.name || ''), L.branchOf || 0];
+    })]);
+  }
+  function undoSnap(sig) { return { sig: sig, stations: JSON.parse(JSON.stringify(state.stations)), lines: JSON.parse(JSON.stringify(state.lines)), lineCount: state.lineCount }; }
+  function undoReset() { undo.stack = []; undo.cur = state ? undoSnap(undoSig()) : null; undo.mark = state ? state.balance : 0; }
+  function undoLabel(a, b) {
+    var la = {}, lb = {}; a.lines.forEach(function (L) { la[L.id] = L; }); b.lines.forEach(function (L) { lb[L.id] = L; });
+    var nm = function (L) { return lineRaw(L); };
+    for (var id in lb) if (!la[id]) return lb[id].branchOf ? 'New branch ' + nm(lb[id]) : 'New line';
+    for (var id2 in la) if (!lb[id2]) return 'Deleted ' + nm(la[id2]);
+    for (var id3 in lb) {
+      var A = la[id3], B = lb[id3];
+      if (A.stations.length < B.stations.length) return 'Stop added to ' + nm(B);
+      if (A.stations.length > B.stations.length) return 'Stop removed from ' + nm(B);
+      if (A.vehicles !== B.vehicles && (A.tier || 0) === (B.tier || 0)) return 'Vehicles on ' + nm(B) + ': ' + A.vehicles + ' → ' + B.vehicles;
+      if ((A.tier || 0) !== (B.tier || 0)) return 'Vehicle type on ' + nm(B);
+      if (A.color !== B.color) return 'Colour of ' + nm(B);
+      if ((A.autoNamed ? '' : A.name || '') !== (B.autoNamed ? '' : B.name || '')) return 'Renamed ' + nm(B);
+      if (JSON.stringify(A.stations) !== JSON.stringify(B.stations)) return 'Reversed or rearranged ' + nm(B);
+      if (JSON.stringify(A.flips) !== JSON.stringify(B.flips)) return 'Bend on ' + nm(B);
+      if ((A.branchOf || 0) !== (B.branchOf || 0)) return 'Branch change on ' + nm(B);
+    }
+    if (a.stations.length < b.stations.length) return 'New station';
+    if (a.stations.length > b.stations.length) return 'Removed station';
+    return 'Change';
+  }
+  function undoTrack() {
+    if (!state || ui.undoing) return;
+    var sig = undoSig();
+    if (!undo.cur) { undoReset(); return; }
+    if (sig === undo.cur.sig) { undo.mark = state.balance; return; }
+    var now = undoSnap(sig);
+    undo.stack.push({ snap: undo.cur, cost: undo.mark - state.balance, label: undoLabel(undo.cur, now) });
+    if (undo.stack.length > 30) undo.stack.shift();
+    undo.cur = now; undo.mark = state.balance;
+    showUndo();
+  }
+  function undoMark() { if (state) undo.mark = state.balance; }   // money that came in or went out for other reasons (a new day, a goal) is not part of the next change
+  function showUndo() {
+    var b = $('undoBtn'); if (!b) return;
+    var top = undo.stack[undo.stack.length - 1];
+    if (!top || !state) { b.className = 'undobtn hidden'; return; }
+    b.innerHTML = '↶ Undo <span>' + esc(top.label) + '</span>';
+    b.className = 'undobtn';
+    clearTimeout(ui.undoTimer); ui.undoTimer = setTimeout(function () { b.className = 'undobtn hidden'; }, 9000);
+  }
+  function doUndo() {
+    var e = undo.stack.pop(); if (!e || !state) { toast('Nothing to undo'); return; }
+    if (ui.editing) { ui.editing = null; ui.insertMode = false; ui.hover = null; }
+    var curS = S.stationMap(state);
+    state.stations = e.snap.stations.map(function (s) { return curS.get(s.id) || JSON.parse(JSON.stringify(s)); });
+    state.lines = JSON.parse(JSON.stringify(e.snap.lines));
+    state.lineCount = e.snap.lineCount;
+    state.balance += e.cost;
+    if (ui.selLine && !S.lineById(state, ui.selLine)) { ui.selLine = null; if (ui.sheet === 'line' || ui.sheet === 'branch') ui.sheet = 'none'; }
+    if (ui.selStation && !S.stationMap(state).get(ui.selStation)) { ui.selStation = null; if (ui.sheet === 'station') ui.sheet = 'none'; }
+    ui.branchPick = null; ui.trip = null; if (ui.sheet === 'trip') ui.sheet = 'none';
+    undo.cur = undoSnap(undoSig()); undo.mark = state.balance;
+    ui.undoing = true; afterChange(); ui.undoing = false;
+    renderDock();
+    toast('Undone: ' + e.label + (Math.abs(e.cost) >= 1 ? (e.cost > 0 ? ' (' + fmt(e.cost) + ' back)' : ' (' + fmt(-e.cost) + ' paid back)') : ''), 3500);
+    showUndo();
+  }
 
   function renderSheet() {
     var el = $('sheet');
@@ -977,6 +1274,7 @@
     if (ui.sheet === 'line' && document.activeElement && (document.activeElement.id === 'vehInput' || document.activeElement.id === 'lineColorInput')) return;
     if (ui.renamingStation && ui.sheet === 'station' && document.activeElement && document.activeElement.id === 'stationNameInput') return;
     if (ui.sheet === 'search' && document.activeElement && document.activeElement.id === 'searchInput') return;
+    if (ui.sheet === 'cities' && document.activeElement && document.activeElement.id === 'cityQ') return;
     if (!state || ui.sheet === 'none' || (ui.editing && ui.sheet !== 'search')) { el.className = 'sheet hidden'; el.innerHTML = ''; return; }
     el.className = 'sheet';
     var html = '';
@@ -988,6 +1286,10 @@
     else if (ui.sheet === 'stats') html = sheetStats();
     else if (ui.sheet === 'goals') html = sheetGoals();
     else if (ui.sheet === 'search') html = sheetSearch();
+    else if (ui.sheet === 'branch') html = sheetBranch();
+    else if (ui.sheet === 'trip') html = sheetTrip();
+    else if (ui.sheet === 'cities') html = sheetCities();
+    else if (ui.sheet === 'city') html = sheetCity();
     el.innerHTML = html;
     if (ui.sheet === 'search' && ui.search && ui.search.focus) { ui.search.focus = false; var si0 = $('searchInput'); if (si0) { si0.focus(); si0.select(); } }
   }
@@ -1053,6 +1355,18 @@
     ui.sheet = 'none'; renderSheet();
   }
 
+  function sheetBranch() {
+    var L0 = S.lineById(state, ui.branchPick), sm = S.stationMap(state), at = sm.get(ui.branchAt);
+    if (!L0 || !at) { ui.branchPick = null; return ''; }
+    var a = sm.get(L0.stations[0]), z = sm.get(L0.stations[L0.stations.length - 1]);
+    var h = head('New branch from ' + esc(at.name), 'Which part of ' + lineName(L0) + ' should the branch trains also run along?');
+    h += '<div class="sresults">' +
+      '<button type="button" class="tier" data-act="branchkeep" data-id="start"><b>Towards ' + esc(a.name) + '</b><span class="muted small">Branch trains run ' + esc(a.name) + ' – ' + esc(at.name) + ', then along the new branch</span></button>' +
+      '<button type="button" class="tier" data-act="branchkeep" data-id="end"><b>Towards ' + esc(z.name) + '</b><span class="muted small">Branch trains run ' + esc(z.name) + ' – ' + esc(at.name) + ', then along the new branch</span></button>' +
+      '</div><p class="muted small">The branch is a line of its own with its own vehicles (2 to start), in the same colour. The shared part costs nothing extra.</p>' +
+      '<div class="btnrow"><button type="button" class="btn" data-act="branchcancel">Cancel</button></div>';
+    return h;
+  }
   function head(title, sub, back) {
     return '<div class="shead">' + (back ? '<button type="button" class="iconbtn" data-act="' + back + '" aria-label="Back">‹</button>' : '') +
       '<div class="stitle"><h2>' + title + '</h2>' + (sub ? '<div class="muted">' + sub + '</div>' : '') + '</div>' +
@@ -1136,6 +1450,8 @@
   }
   function sheetSave() {
     var h = head('Menu', 'Autosave is on. ' + (ui.lastSaved ? 'Last saved at ' + clockTime(ui.lastSaved) + '.' : 'Saving…'));
+    var ut = undo.stack[undo.stack.length - 1];
+    h += '<div class="btnrow"><button type="button" class="btn" data-act="undo"' + (ut ? '' : ' disabled') + '>↶ Undo' + (ut ? ': ' + esc(ut.label) : ' (nothing to undo)') + '</button></div>' + (undo.stack.length > 1 ? '<p class="muted small">' + undo.stack.length + ' changes can be undone, newest first. Undo works for building and changing lines and stations since the game was opened.</p>' : '');
     h += mapDataHtml();
     h += rebalanceHtml();
     h += viewSettingsHtml();
@@ -1155,23 +1471,75 @@
   }
 
   /* ---------- backup files ---------- */
+  /* ---------- v82: smaller saves ----------
+     Homes/jobs blocks and landmarks are stored as short lists with sensible rounding instead of objects with 16-digit numbers
+     (a day-1173 save: 19 MB to about 6 MB). Backups are also gzip-compressed (.json.gz, about 2 MB). Old saves still load. */
+  function r1(v) { return Math.round(v * 10) / 10; }
+  function packData(data) {
+    var st = data.state, out = {}, k;
+    for (k in data) if (k !== 'state') out[k] = data[k];
+    var ps = {};
+    for (k in st) if (k !== 'blocks' && k !== 'landmarks') ps[k] = st[k];
+    ps.pk = 1;
+    ps.bk = st.blocks.map(function (b) {
+      var a = [r1(b.x), r1(b.y), r1(b.pop), r1(b.jobs), b.cap === undefined ? null : Math.round(b.cap), b.jcap === undefined ? null : Math.round(b.jcap)];
+      if (b.lm) a.push(b.lm);
+      return a;
+    });
+    if (st.landmarks) ps.lk = st.landmarks.map(function (l) { return [l.id, l.name, l.kind, r1(l.x), r1(l.y)]; });
+    out.state = ps;
+    return out;
+  }
+  function unpackData(data) {
+    var st = data && data.state;
+    if (!st || !st.pk) return data;
+    st.blocks = (st.bk || []).map(function (a) {
+      var b = { x: a[0], y: a[1], pop: a[2], jobs: a[3] };
+      if (a[4] !== null && a[4] !== undefined) b.cap = a[4];
+      if (a[5] !== null && a[5] !== undefined) b.jcap = a[5];
+      if (a[6]) b.lm = a[6];
+      return b;
+    });
+    if (st.lk) st.landmarks = st.lk.map(function (a) { return { id: a[0], name: a[1], kind: a[2], x: a[3], y: a[4] }; });
+    delete st.bk; delete st.lk; delete st.pk;
+    return data;
+  }
+  function parseSave(txt) { return unpackData(JSON.parse(txt)); }
+  function gzipText(txt) {
+    if (typeof CompressionStream === 'undefined') return Promise.resolve(null);
+    try { return new Response(new Blob([txt]).stream().pipeThrough(new CompressionStream('gzip'))).blob(); }
+    catch (e) { return Promise.resolve(null); }
+  }
+  function readBackupFile(file) {   // -> text, whether the file is plain JSON or gzip
+    return file.arrayBuffer().then(function (buf) {
+      var u = new Uint8Array(buf, 0, Math.min(2, buf.byteLength));
+      if (u[0] === 0x1f && u[1] === 0x8b) {
+        if (typeof DecompressionStream === 'undefined') throw new Error('This browser cannot open compressed backups. Try Chrome, Edge, Firefox or a recent Safari.');
+        return new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+      }
+      return new TextDecoder().decode(buf);
+    });
+  }
+
   function exportSave() {
     (state ? save() : Promise.resolve()).then(function () { return Store.get('main'); }).then(function (raw) {
       if (!raw) return toast('Nothing to back up yet.');
       var day = 0; try { day = JSON.parse(raw).state.day; } catch (e) { /* ignore */ }
-      var url = URL.createObjectURL(new Blob([raw], { type: 'application/json' }));
-      var a = document.createElement('a');
-      a.href = url; a.download = 'transit-game-day-' + day + '.json';
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
-      toast('Backup file downloaded.');
+      return gzipText(raw).then(function (gz) {
+        var url = URL.createObjectURL(gz || new Blob([raw], { type: 'application/json' }));
+        var a = document.createElement('a');
+        a.href = url; a.download = 'transit-game-day-' + day + (gz ? '.json.gz' : '.json');
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+        toast('Backup file downloaded (' + (Math.round((gz ? gz.size : raw.length) / 1e5) / 10) + ' MB).');
+      });
     });
   }
 
   function restoreData(data, msg) {
     var st = data && data.state;
     if (!st || st.v !== 1 || !st.center || !Array.isArray(st.stations) || !Array.isArray(st.lines) || !Array.isArray(st.blocks)) return toast('That is not a Transit Game save.');
-    var raw = JSON.stringify(data);
+    var raw = JSON.stringify(packData(data));
     // v63: if the browser says no (usually it is out of space because the older copies are 10 MB each), delete the older copies and try again;
     // if it still says no, start the game anyway from memory and say so, instead of refusing to load.
     Store.put('main', raw).then(function (ok) { return ok ? ok : freeSnapshots().then(function () { return Store.put('main', raw); }); }).then(function (ok) {
@@ -1183,7 +1551,7 @@
   }
   function restoreSnapshot(slot) {
     Store.get(slot).then(function (raw) {
-      var data; try { data = JSON.parse(raw); } catch (e) { return toast('That copy could not be read.'); }
+      var data; try { data = parseSave(raw); } catch (e) { return toast('That copy could not be read.'); }
       if (state && !confirm('Replace the game you are playing with this older copy?')) return;
       restoreData(data, 'Older copy loaded.');
     });
@@ -1191,15 +1559,12 @@
 
   function importSave(file) {
     if (!file) return;
-    var rd = new FileReader();
-    rd.onerror = function () { toast('Could not read that file.'); };
-    rd.onload = function () {
+    readBackupFile(file).then(function (txt) {
       var data;
-      try { data = JSON.parse(rd.result); } catch (e) { return toast('That is not a Transit Game backup.'); }
+      try { data = parseSave(txt); } catch (e) { return toast('That is not a Transit Game backup.'); }
       if (state && !confirm('Replace the game you are playing with this backup?')) return;
       restoreData(data, 'Backup loaded.');
-    };
-    rd.readAsText(file);
+    }).catch(function (e) { toast((e && e.message) || 'Could not read that file.', 6000); });
   }
 
   /* A small line chart as inline SVG. */
@@ -1221,6 +1586,7 @@
     var cov = S.coverage(state), vehicles = 0, km = 0, working = 0;
     state.lines.forEach(function (L) { vehicles += L.vehicles; km += S.lineLenM(state, L) / 1000; if (L.stations.length >= 2) working++; });
     var h = head('Network stats', 'Day ' + state.day);
+    h += '<div class="btnrow"><button type="button" class="btn primary" data-act="cities">Cities</button></div>';
     h += '<div class="stats">' +
       '<div><b>' + fmt(state.balance) + '</b><span>balance</span></div>' +
       '<div><b>' + num(st.riders) + '</b><span>riders / day</span></div>' +
@@ -1424,7 +1790,7 @@
       var L = r.L, ls = r.ls;
       h += '<button type="button" class="card linecard" data-act="selline" data-id="' + L.id + '">' +
         '<span class="lrow"><span class="dot" style="background:' + L.color + '"></span><b>' + lineName(L) + '</b><span class="grow"></span>' + profitHtml(ls.profit) + '/day</span>' +
-        '<span class="muted">' + MODES[L.mode].name + ' · ' + S.stopCount(L) + ' stops' + (S.isLoop(L) ? ' (loop)' : '') + ' · ' + r.km.toFixed(1) + ' km · ' + L.vehicles + ' vehicles' + (r.countries.length ? ' · ' + esc(r.countries.map(function (c) { return c.name; }).slice(0, 2).join(', ')) + (r.countries.length > 2 ? ' +' + (r.countries.length - 2) : '') : '') + (r.hit ? ' · <span class="neg">disrupted</span>' : '') + '</span>' +
+        '<span class="muted">' + MODES[L.mode].name + (L.branchOf ? ' branch' : '') + ' · ' + S.stopCount(L) + ' stops' + (S.isLoop(L) ? ' (loop)' : '') + ' · ' + r.km.toFixed(1) + ' km · ' + L.vehicles + ' vehicles' + (r.countries.length ? ' · ' + esc(r.countries.map(function (c) { return c.name; }).slice(0, 2).join(', ')) + (r.countries.length > 2 ? ' +' + (r.countries.length - 2) : '') : '') + (r.hit ? ' · <span class="neg">disrupted</span>' : '') + '</span>' +
         '<span class="bar"><span style="width:' + Math.min(100, Math.round(ls.load * 100)) + '%;background:' + (ls.load > 0.85 ? '#F28A1E' : '#E9E9E9') + '"></span></span>' +
         '<span class="muted">' + Math.round(ls.load * 100) + '% full at peak · ' + num(ls.riders) + ' riders</span></button>';
     });
@@ -1472,7 +1838,7 @@
     var km = S.lineLenM(state, L) / 1000, lc = S.coverage(state, L.id);
     var h = head('<span class="dot" style="background:' + L.color + '"></span> ' + lineName(L), m.name + ' · ' + S.stopCount(L) + ' stops' + (S.isLoop(L) ? ' · loop' : '') + ' · ' + km.toFixed(1) + ' km', 'lines');
     if (ui.renaming) {
-      h += '<div class="renamerow"><input id="lineNameInput" type="text" maxlength="40" placeholder="Line name" value="' + esc(L.name || '') + '" autocomplete="off"><button type="button" class="btn primary" data-act="saverename">Save</button><button type="button" class="btn" data-act="cancelrename">Cancel</button></div>';
+      h += '<div class="renamerow"><input id="lineNameInput" type="text" maxlength="40" placeholder="Empty = automatic name from its ends" value="' + esc(L.name || '') + '" autocomplete="off"><button type="button" class="btn primary" data-act="saverename">Save</button><button type="button" class="btn" data-act="cancelrename">Cancel</button></div>';
     }
     h += '<div class="stats">' +
       '<div><b>' + num(ls.riders) + '</b><span>riders / day</span></div>' +
@@ -1501,12 +1867,16 @@
         return '<button type="button" class="sw' + (c.toLowerCase() === String(L.color).toLowerCase() ? ' on' : '') + '" data-act="setcolor" data-color="' + c + '" style="background:' + c + '" aria-label="Colour ' + c + '"></button>';
       }).join('') + '<label class="sw custom" title="Pick any colour">+<input id="lineColorInput" type="color" value="' + (/^#[0-9a-fA-F]{6}$/.test(L.color) ? L.color : '#ffffff') + '"></label></div></div>';
     }
+    var parentL = L.branchOf ? S.lineById(state, L.branchOf) : null, kids = state.lines.filter(function (o) { return o.branchOf === L.id; });
+    if (parentL) h += '<p class="muted small">Branch of <a href="#" data-act="gotoline" data-id="' + parentL.id + '">' + lineName(parentL) + '</a>. New stops are added at its own end.</p>';
+    if (kids.length) h += '<p class="muted small">Branches: ' + kids.map(function (o) { return '<a href="#" data-act="gotoline" data-id="' + o.id + '">' + lineName(o) + '</a>'; }).join(', ') + '</p>';
     h += '<div class="btnrow"><button type="button" class="btn primary" data-act="edit">Add stops</button>' +
       (L.stations.length >= 2 ? '<button type="button" class="btn" data-act="insert">Insert a stop</button>' : '') +
       (S.isLoop(L) ? '<button type="button" class="btn" data-act="openloop">Open the loop</button>' : '<button type="button" class="btn" data-act="undo">Undo last stop</button>') +
       '<button type="button" class="btn" data-act="rename">Rename</button>' +
       '<button type="button" class="btn" data-act="colour">Colour</button>' +
-      '<button type="button" class="btn" data-act="reverse">Reverse</button>' +
+      (L.branchOf ? '' : '<button type="button" class="btn" data-act="reverse">Reverse</button>') +
+      (!MODES[L.mode].straight && !S.isLoop(L) && L.stations.length >= 3 ? '<button type="button" class="btn" data-act="branch">Add a branch</button>' : '') +
       '<button type="button" class="btn danger" data-act="delete">Delete</button></div>';
     h += MODES[L.mode].straight ? '<p class="muted small tip">Planes fly in a straight line between airports.</p>' : '<p class="muted small tip">Tip: tap a segment of this line on the map to flip its bend.</p>';
     return h;
@@ -1541,7 +1911,9 @@
     if (ui.renamingStation) {
       h += '<div class="renamerow"><input id="stationNameInput" type="text" maxlength="28" placeholder="Station name (empty = automatic)" value="' + esc(s.name) + '" autocomplete="off"><button type="button" class="btn primary" data-act="ssave">Save</button><button type="button" class="btn" data-act="scancel">Cancel</button></div>';
     }
-    h += '<div class="btnrow"><button type="button" class="btn primary" data-act="linefrom">New line from here</button>' +
+    if (s.town) h += '<p class="muted small">' + flagOf(s.cc) + ' <a href="#" data-act="cityof" data-id="' + s.id + '">' + esc(s.town) + ' city page</a></p>';
+    if (serving.length) h += '<div class="btnrow"><button type="button" class="btn primary" data-act="follow">Follow a passenger</button></div>';
+    h += '<div class="btnrow"><button type="button" class="btn' + (serving.length ? '' : ' primary') + '" data-act="linefrom">New line from here</button>' +
       '<button type="button" class="btn" data-act="srename">Rename</button>' +
       (state.source === 'osm' ? '<button type="button" class="btn" data-act="realstop">' + (s.real ? 'Look up real stop again' : 'Use the real stop here') + '</button>' : '') +
       (serving.length ? '' : '<button type="button" class="btn danger" data-act="rmstation">Remove station</button>') + '</div>';
@@ -1573,7 +1945,7 @@
       case 'sgo': { var r1 = ui.search && ui.search.results && ui.search.results[+t.getAttribute('data-id')]; if (r1) { searchGo(r1); ui.sheet = ui.editing ? 'none' : 'none'; renderSheet(); renderDock(); } break; }
       case 'sadd': { var r2 = ui.search && ui.search.results && ui.search.results[+t.getAttribute('data-id')]; if (r2) searchAdd(r2); break; }
       case 'close': if (ui.sheet === 'search') { closeSearch(); break; }
-        ui.renaming = false; ui.renamingStation = false; ui.sheet = 'none'; ui.selLine = null; ui.selStation = null; ui.pendingStation = null; renderSheet(); renderDock(); break;
+        ui.trip = null; ui.renaming = false; ui.renamingStation = false; ui.sheet = 'none'; ui.selLine = null; ui.selStation = null; ui.pendingStation = null; renderSheet(); renderDock(); break;
       case 'lines': ui.sheet = 'lines'; ui.selStation = null; ui.pendingStation = null; renderSheet(); renderDock(); break;
       case 'selline': selectLine(id); break;
       case 'rmfromline':
@@ -1613,7 +1985,7 @@
       case 'cancelrename': ui.renaming = false; renderSheet(); break;
       case 'saverename':
         var li = $('lineNameInput'), ln = S.lineById(state, ui.selLine);
-        if (ln && li) { var nm = li.value.trim().slice(0, 40); if (nm) ln.name = nm; else delete ln.name; }
+        if (ln && li) { var nm = li.value.trim().slice(0, 40); if (nm) { ln.name = nm; ln.autoNamed = false; } else { delete ln.name; ln.autoNamed = true; updateAutoNames(); } }
         ui.renaming = false; renderSheet(); renderBanner(); scheduleSave(); break;
       case 'newline': ui.sheet = 'newline'; renderSheet(); break;
       case 'export': exportSave(); break;
@@ -1642,6 +2014,28 @@
       case 'edit': startEditing(ui.selLine); break;
       case 'insert': startEditing(ui.selLine); ui.insertMode = true; renderBanner(); toast('Tap the map: the stop joins the nearest part of the line'); break;
       case 'done': finishEditing(); break;
+      case 'branch': ui.branchPick = ui.selLine; ui.sheet = 'none'; renderSheet(); renderBanner(); toast('Tap the stop where the branch leaves the line', 3500); break;
+      case 'branchcancel': ui.branchPick = null; ui.branchAt = null; ui.sheet = ui.selLine ? 'line' : 'none'; renderSheet(); renderBanner(); break;
+      case 'branchkeep': {
+        var rb = S.createBranch(state, ui.branchPick, ui.branchAt, t.getAttribute('data-id'));
+        ui.branchPick = null; ui.branchAt = null;
+        if (!rb.ok) { toast(rb.msg, 4000); ui.sheet = 'line'; renderSheet(); renderBanner(); break; }
+        afterChange(); startEditing(rb.line.id);
+        toast('Branch made. Now tap the stops of the branch, starting next to where it leaves the line.', 5000);
+        break;
+      }
+      case 'follow': followPassenger(ui.selStation, 'any'); break;
+      case 'tripagain': followPassenger(id, ui.trip ? ui.trip.kindAsked : 'any'); break;
+      case 'tripkind': followPassenger(id, t.getAttribute('data-k')); break;
+      case 'tripstop': ui.trip = null; selectStation(id); break;
+      case 'cities': ui.sheet = 'cities'; renderSheet(); break;
+      case 'city': ui.cityKey = t.getAttribute('data-key'); ui.sheet = 'city'; renderSheet(); $('sheet').scrollTop = 0; break;
+      case 'stats': ui.sheet = 'stats'; renderSheet(); break;
+      case 'cityshow': { var cc0 = cityList().find(function (x) { return x.key === ui.cityKey; }); if (cc0) fitGame(cc0.stops, true); break; }
+      case 'gostop': { var gs = S.stationMap(state).get(id); if (gs) { selectStation(id); fitGame([gs, { x: gs.x + 40, y: gs.y + 40 }, { x: gs.x - 40, y: gs.y - 40 }], true); } break; }
+      case 'cityof': { var cs = S.stationMap(state).get(id); if (cs) { ui.cityKey = cityKey(cs); ui.sheet = 'city'; renderSheet(); } break; }
+      case 'undo': doUndo(); break;
+      case 'gotoline': { var gl = +t.getAttribute('data-id'); if (S.lineById(state, gl)) selectLine(gl); break; }
       case 'undo':
         res = S.undoLastStop(state, ui.editing || ui.selLine);
         if (!res.ok) toast(res.msg); else afterChange();
@@ -1668,7 +2062,7 @@
     var raw;
     try {
       var c = map.getCenter();
-      raw = JSON.stringify({ state: state, view: { lat: c.lat, lng: c.lng, zoom: map.getZoom() }, dayProg: ui.dayProg, savedAt: Date.now() });
+      raw = JSON.stringify(packData({ state: state, view: { lat: c.lat, lng: c.lng, zoom: map.getZoom() }, dayProg: ui.dayProg, savedAt: Date.now() }));
     } catch (e) { return Promise.resolve(); }
     var day = state.day, p = Store.put('main', raw).then(function (ok) {
       if (ok) { ui.lastSaved = Date.now(); saveFailed = false; if (ui.sheet === 'save') renderSheet(); }
@@ -1710,7 +2104,7 @@
   /* Resolves to the saved game or null. Moves a save from the old localStorage location when it finds one. */
   function loadSave() {
     return Store.get('main').then(function (raw) {
-      if (raw) { try { return JSON.parse(raw); } catch (e) { return null; } }
+      if (raw) { try { return parseSave(raw); } catch (e) { return null; } }
       var old = null;
       try { old = window.localStorage.getItem(LEGACY_KEY); } catch (e) { /* ignore */ }
       if (!old) return null;
@@ -1726,6 +2120,7 @@
   /* ---------- new game and start screen ---------- */
   function beginGame(st, view) {
     state = st;
+    ui.trip = null; undo.stack = []; undo.cur = null;   // v86: undo starts fresh for each game
     if (!state.chunks) state.chunks = {};
     centerPx = map.project(L.latLng(st.center.lat, st.center.lng), Z);
     map.setView(view ? [view.lat, view.lng] : [st.center.lat, st.center.lng], view ? view.zoom : 14, { animate: false });
@@ -1734,7 +2129,7 @@
     ui.lastS = 0;
     $('start').className = 'overlay hidden';
     $('over').className = 'overlay hidden';
-    relayout(); initCalc();
+    relayout(); initCalc(); undoReset();
     if (state.stats && state.stats.lines && calc.ok) requestStats();   // a loaded game shows its saved numbers at once and the worker refreshes them
     else state.stats = S.computeNetwork(state);
     if (window.TGGoals) { TGGoals.ensure(state); var evs0 = TGGoals.check(state); setTimeout(function () { handleEvents(evs0.filter(function (e) { return e.type === 'ach' || e.type === 'achBulk'; })); }, 1500); }
@@ -2262,6 +2657,8 @@
       if (e.key === 'Enter' && e.target.id === 'lineNameInput') { e.preventDefault(); onSheetClick({ target: document.querySelector('[data-act=saverename]') }); }
     });
     $('banner').addEventListener('click', onSheetClick);
+    $('sheet').addEventListener('input', function (e) { if (e.target.id === 'cityQ') { ui.cityQ = e.target.value; var keep = e.target.selectionStart; e.target.blur(); renderSheet(); var ci2 = $('cityQ'); if (ci2) { ci2.focus(); try { ci2.setSelectionRange(keep, keep); } catch (e3) { /* ignore */ } } } });
+    $('undoBtn').addEventListener('click', doUndo);
     $('dock').addEventListener('click', function (e) {
       var b = e.target.closest('[data-dock]'); if (!b || !state) return;
       var a = b.getAttribute('data-dock');
@@ -2280,6 +2677,7 @@
       if (!state || e.target.tagName === 'INPUT') return;
       if (e.key === 'Escape') { if (ui.editing) finishEditing(); else { ui.tool = 'move'; ui.sheet = 'none'; ui.selLine = null; ui.selStation = null; renderSheet(); renderDock(); } }
       if (e.key === ' ') { e.preventDefault(); ui.speed = ui.speed === 0 ? 1 : 0; updateHud(); }
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z') && !e.shiftKey) { e.preventDefault(); doUndo(); }
     });
     window.addEventListener('pagehide', save);
     document.addEventListener('visibilitychange', function () { if (document.hidden) save(); });
@@ -2325,5 +2723,5 @@
     });
     ctx = old;
   }
-  window.TG = { shapeSheet: shapeSheet, get state() { return state; }, ui: ui, get gfx() { return gfx; }, get map() { return map; }, get V() { return V; }, afterChange: function () { afterChange(); }, get calc() { return calc; }, get jobs() { return jobs; } };
+  window.TG = { shapeSheet: shapeSheet, get state() { return state; }, ui: ui, get gfx() { return gfx; }, get map() { return map; }, get V() { return V; }, afterChange: function () { afterChange(); }, get calc() { return calc; }, get jobs() { return jobs; }, renderSheet: function () { renderSheet(); }, selectLine: function (id) { selectLine(id); }, selectStation: function (id) { selectStation(id); }, tapAt: function (x, y) { updateView(); onTap(toScreen({ x: x, y: y })); } };
 })();

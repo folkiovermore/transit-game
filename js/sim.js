@@ -509,10 +509,12 @@
       ratio.set(k, cap > 0 ? peak / cap : 99);
     });
 
-    var stats = { lines: {}, riders: 0, revenue: 0, cost: 0, profit: 0, waiting: {}, potentialTrips: potential, edgeLoad: {} };
+    var stats = { lines: {}, riders: 0, revenue: 0, cost: 0, profit: 0, waiting: {}, potentialTrips: potential, edgeLoad: {}, from: {}, to: {}, near: {} };
+    for (var nb0 = 0; nb0 < NB; nb0++) { var hs0 = homeSt[nb0]; if (hs0 === null) continue; var nr = stats.near[hs0] || (stats.near[hs0] = [0, 0]); nr[0] += state.blocks[nb0].pop; nr[1] += state.blocks[nb0].jobs; }   // v86: residents and jobs whose nearest stop (on the ground) is this one
     lines.forEach(function (L) {
-      var m = MODES[L.mode], info = lineInfo.get(L.id);
-      var cost = (L.vehicles * vehDay(L) + info.lenKm * m.maintKmDay) * fx.cost + L.stations.length * (m.platDay || BAL.platformDay);
+      var m = MODES[L.mode], info = lineInfo.get(L.id), sh = sharedWithParent(state, L);
+      // v85: a branch does not pay again for the track and platforms it shares with its main line
+      var cost = (L.vehicles * vehDay(L) + Math.max(0, info.lenKm - sh.km) * m.maintKmDay) * fx.cost + Math.max(0, L.stations.length - sh.stops) * (m.platDay || BAL.platformDay);
       stats.lines[L.id] = { riders: 0, revenue: 0, cost: cost, profit: 0, load: 0 };
     });
     state.lines.forEach(function (L) {
@@ -547,6 +549,8 @@
       });
       stats.riders += carried * 2;
       stats.revenue += revenue;
+      stats.from[rt.so] = (stats.from[rt.so] || 0) + carried * 2;   // v86: for city pages
+      stats.to[rt.sd] = (stats.to[rt.sd] || 0) + carried * 2;
       var lost = rt.trips - carried;
       if (lost > 0) stats.waiting[rt.so] = (stats.waiting[rt.so] || 0) + lost;
     });
@@ -747,7 +751,8 @@
     if (!line || !line.autoColor || line.stations.length < 1) return false;
     var mine = {}; line.stations.forEach(function (id) { mine[id] = 1; });
     var near = {};
-    state.lines.forEach(function (o) { if (o !== line && o.stations.some(function (id) { return mine[id]; })) near[o.color] = 1; });
+    var grp = line.branchOf || line.id;
+    state.lines.forEach(function (o) { if (o !== line && (o.branchOf || o.id) !== grp && o.stations.some(function (id) { return mine[id]; })) near[o.color] = 1; });
     if (!near[line.color]) return false;
     var all = {}; state.lines.forEach(function (o) { if (o !== line) all[o.color] = 1; });
     var pool = COLORS.concat(MORE_COLORS), pick = null;
@@ -879,9 +884,193 @@
     return { ok: true, msg: msg, count: line.vehicles };
   }
 
+  /* v85: branches. A branch is its own line (own trains, own riders) that runs over part of its main line and then
+     goes its own way, like the Piccadilly line's Heathrow and Uxbridge branches. It shares the main line's colour, is drawn on
+     top of it where they share track, and pays nothing extra for the shared track and platforms. */
+  function sharedWithParent(state, L) {
+    var out = { km: 0, stops: 0 };
+    if (!L.branchOf) return out;
+    var P = lineById(state, L.branchOf); if (!P) return out;
+    var pairs = {}, onP = {}, sMap = null;
+    // shared with the main line or with an older branch of the same family (a branch of a branch)
+    state.lines.forEach(function (Q) {
+      if (Q === L || !(Q === P || (Q.branchOf === P.id && Q.id < L.id))) return;
+      for (var i = 0; i < Q.stations.length; i++) { onP[Q.stations[i]] = 1; if (i) { pairs[Q.stations[i - 1] + '|' + Q.stations[i]] = 1; pairs[Q.stations[i] + '|' + Q.stations[i - 1]] = 1; } }
+    });
+    for (var j = 0; j < L.stations.length; j++) {
+      if (onP[L.stations[j]]) out.stops++;
+      if (j && pairs[L.stations[j - 1] + '|' + L.stations[j]]) {
+        sMap = sMap || stationMap(state);
+        out.km += edgeM(state, sMap.get(L.stations[j - 1]), sMap.get(L.stations[j]), MODES[L.mode].straight) / 1000;
+      }
+    }
+    return out;
+  }
+  /* Makes a branch of lineId that shares the main line from the far end given by keep ('start' or 'end') up to stationId.
+     The branch point becomes the branch's last stop, so new stops are added from there. */
+  function createBranch(state, lineId, stationId, keep) {
+    var P = lineById(state, lineId);
+    if (!P) return { ok: false, msg: 'No such line' };
+    if (isLoop(P)) return { ok: false, msg: 'A loop cannot have branches. Open the loop first.' };
+    if (MODES[P.mode].straight) return { ok: false, msg: 'Flights cannot branch: add another flight instead.' };
+    var i = P.stations.indexOf(stationId);
+    if (i < 0) return { ok: false, msg: 'That stop is not on this line' };
+    if (i === 0 || i === P.stations.length - 1) return { ok: false, msg: 'Pick a stop that is not at the end of the line: from an end, just extend the line.' };
+    var st, fl;
+    if (keep === 'start') { st = P.stations.slice(0, i + 1); fl = P.flips.slice(0, i); }
+    else { st = P.stations.slice(i).reverse(); fl = P.flips.slice(i).reverse(); }
+    if (st.length < 2) return { ok: false, msg: 'Pick a stop that is not at the end of the line: from an end, just extend the line.' };
+    var root = P.branchOf ? lineById(state, P.branchOf) || P : P;
+    state.lineCount = (state.lineCount || 0) + 1;
+    var B = { id: state.nextId++, n: state.lineCount, color: P.color, mode: P.mode, stations: st, flips: fl, vehicles: 0, branchOf: root.id, tier: P.tier };
+    if (P.name && !P.autoNamed) B.name = (P.name + ' branch').slice(0, 40); else B.autoNamed = true;
+    state.lines.push(B);
+    var buy = Math.min(2, Math.floor(state.balance / vehPrice(B)));
+    B.vehicles = buy; state.balance -= buy * vehPrice(B);
+    return { ok: true, line: B };
+  }
+
+  /* v86: follow one passenger. Picks someone who lives near stop sid, where they go (a job nearby for an everyday trip,
+     or another town 25 km+ away for a long trip) and the route the game's riders take there: the same network, times and
+     change penalties as computeNetwork. kind: 'any', 'local' or 'long'. r: a random function (0..1). */
+  function samplePassenger(state, sid, kind, r) {
+    r = r || Math.random; kind = kind || 'any';
+    var sMap = stationMap(state), fx = getFx(state), S0 = sMap.get(sid);
+    if (!S0) return { ok: false, msg: 'No such stop' };
+    var lines = state.lines.filter(function (L) { return L.stations.length >= 2 && !fx.strike[L.id]; });
+    if (!lines.some(function (L) { return L.stations.indexOf(sid) >= 0; })) return { ok: false, msg: 'No working line stops here yet' };
+    var ground = reachList(state, sMap, undefined, true), all = reachList(state, sMap);
+    // a grid over the stops so finding the nearest stop of a block is quick
+    function gridOf(reach) {
+      var maxR = 1; reach.forEach(function (R) { if (R.r > maxR) maxR = R.r; });
+      var g = new Map(), cs = maxR;
+      reach.forEach(function (R) { var k = Math.floor(R.x / cs) + ',' + Math.floor(R.y / cs); var c = g.get(k); if (!c) g.set(k, c = []); c.push(R); });
+      return function (b) {
+        var cx = Math.floor(b.x / cs), cy = Math.floor(b.y / cs), best = null, bd = Infinity;
+        for (var gx = cx - 1; gx <= cx + 1; gx++) for (var gy = cy - 1; gy <= cy + 1; gy++) {
+          var c = g.get(gx + ',' + gy); if (!c) continue;
+          for (var i = 0; i < c.length; i++) { var R = c[i], d = Math.hypot(b.x - R.x, b.y - R.y); if (d <= R.r && d < bd) { bd = d; best = R.id; } }
+        }
+        return best;
+      };
+    }
+    var nearG = gridOf(ground), nearA = gridOf(all);
+    var onlyAir = !ground.some(function (R) { return R.id === sid; });
+    var homeOf = onlyAir ? nearA : nearG;
+    var ent = (onlyAir ? all : ground).find(function (R) { return R.id === sid; });
+    // where they live
+    var homes = [], hw = 0;
+    state.blocks.forEach(function (b) {
+      if (!(b.pop > 0) || Math.abs(b.x - S0.x) > ent.r || Math.abs(b.y - S0.y) > ent.r) return;
+      if (homeOf(b) !== sid) return;
+      homes.push(b); hw += b.pop;
+    });
+    if (!homes.length) return { ok: false, msg: 'Nobody lives near this stop yet (no homes loaded here, or another stop is closer for all of them).' };
+    var t = r() * hw, home = homes[homes.length - 1];
+    for (var hi = 0; hi < homes.length; hi++) { t -= homes[hi].pop; if (t <= 0) { home = homes[hi]; break; } }
+
+    // the network
+    var nodes = [], idx = new Map(), at = new Map(), adj = [];
+    function node(s, l) { var k = s + '|' + l; if (!idx.has(k)) { idx.set(k, nodes.length); nodes.push({ sid: s, lid: l }); adj.push([]); if (!at.has(s)) at.set(s, []); at.get(s).push(nodes.length - 1); } return idx.get(k); }
+    lines.forEach(function (L) {
+      var m = MODES[L.mode];
+      for (var j = 0; j < L.stations.length - 1; j++) {
+        var a = sMap.get(L.stations[j]), b = sMap.get(L.stations[j + 1]);
+        var km = edgeM(state, a, b, m.straight) / 1000, w = km / m.speed * 60 + m.dwellMin;
+        var na = node(a.id, L.id), nb = node(b.id, L.id);
+        adj[na].push({ to: nb, w: w, e: { lid: L.id, i: j, km: km } }); adj[nb].push({ to: na, w: w, e: { lid: L.id, i: j, km: km } });
+      }
+    });
+    at.forEach(function (list) { list.forEach(function (x) { list.forEach(function (y) { if (x !== y) adj[x].push({ to: y, w: BAL.transferMin, e: null }); }); }); });
+    walkLinks(state, sMap, lines).forEach(function (wl) {
+      if (fx.closed[wl.a] || fx.closed[wl.b]) return;
+      var w = BAL.transferMin + wl.m / BAL.walkSpeed;
+      (at.get(wl.a) || []).forEach(function (x) { (at.get(wl.b) || []).forEach(function (y) { adj[x].push({ to: y, w: w, e: null, walk: wl.m }); adj[y].push({ to: x, w: w, e: null, walk: wl.m }); }); });
+    });
+    // shortest times from the home stop (binary heap)
+    var n = nodes.length, dist = new Float64Array(n).fill(Infinity), prev = new Int32Array(n).fill(-1), via = new Array(n), heap = [];
+    function push(i, d) { heap.push([d, i]); var k = heap.length - 1; while (k > 0) { var p = (k - 1) >> 1; if (heap[p][0] <= heap[k][0]) break; var tmp = heap[p]; heap[p] = heap[k]; heap[k] = tmp; k = p; } }
+    function pop() { var top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; var k = 0; for (;;) { var l = 2 * k + 1, rr = l + 1, m = k; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (rr < heap.length && heap[rr][0] < heap[m][0]) m = rr; if (m === k) break; var tmp = heap[m]; heap[m] = heap[k]; heap[k] = tmp; k = m; } } return top; }
+    (at.get(sid) || []).forEach(function (i) { dist[i] = BAL.waitMin; push(i, BAL.waitMin); });
+    while (heap.length) {
+      var it = pop(), u = it[1]; if (it[0] > dist[u]) continue;
+      adj[u].forEach(function (ed) { var nd = dist[u] + ed.w; if (nd < dist[ed.to]) { dist[ed.to] = nd; prev[ed.to] = u; via[ed.to] = ed; push(ed.to, nd); } });
+    }
+    var best = new Map();   // station -> best node
+    for (var q = 0; q < n; q++) if (dist[q] < Infinity) { var sq = nodes[q].sid, bq = best.get(sq); if (bq === undefined || dist[q] < dist[bq]) best.set(sq, q); }
+    best.delete(sid);
+    if (!best.size) return { ok: false, msg: 'From here the network goes nowhere yet' };
+
+    function distM(a, b) { return Math.hypot(a.x - b.x, a.y - b.y) * mScale(state, (a.y + b.y) / 2); }
+    // everyday trip: a job nearby (gravity model), at a stop they can reach
+    var D0 = BAL.gravityM / mScale(state, home.y), lim = D0 * 6, loc = [], lw = 0, longS = [], gw = 0;
+    function pickLocal() {
+      state.blocks.forEach(function (b) {
+        if (!(b.jobs > 0) || Math.abs(b.x - home.x) > lim || Math.abs(b.y - home.y) > lim) return;
+        var st = nearG(b); if (st === null || !best.has(st)) return;
+        var w = b.jobs * Math.exp(-Math.hypot(b.x - home.x, b.y - home.y) / D0);
+        if (w > 0) { loc.push([b, st, w]); lw += w; }
+      });
+    }
+    // long trip: another place 25 km+ away (flights fall off much more slowly than ground trips)
+    function pickLong() {
+      var attr = new Map();
+      state.blocks.forEach(function (b) {
+        var a = b.jobs + 0.3 * b.pop; if (!(a > 0)) return;
+        var st = nearA(b); if (st === null || !best.has(st)) return;
+        attr.set(st, (attr.get(st) || 0) + a);
+      });
+      attr.forEach(function (a, st) {
+        var d = distM(S0, sMap.get(st)); if (d < BAL.longMinM) return;
+        var w = a * Math.exp(-d / (d >= BAL.airMinM ? BAL.airGravityM : BAL.longGravityM)) * (d >= BAL.airMinM ? BAL.airRate / BAL.longRate : 1);
+        if (w > 0) { longS.push([st, w]); gw += w; }
+      });
+    }
+    var want = kind;
+    if (want !== 'long') pickLocal();
+    if (want !== 'local') pickLong();
+    if (want === 'any') want = lw > 0 && (gw <= 0 || r() < 0.85) ? 'local' : 'long';
+    var dest, to, destKind = want;
+    if (want === 'local') {
+      if (!(lw > 0)) return { ok: false, msg: 'No jobs within reach of the network from here yet', kinds: { long: gw > 0 } };
+      var tl = r() * lw, pick = loc[loc.length - 1];
+      for (var li = 0; li < loc.length; li++) { tl -= loc[li][2]; if (tl <= 0) { pick = loc[li]; break; } }
+      dest = pick[0]; to = pick[1];
+    } else {
+      if (!(gw > 0)) return { ok: false, msg: 'No other town 25 km or more away can be reached from here yet', kinds: { local: lw > 0 } };
+      var tg = r() * gw, pk = longS[longS.length - 1];
+      for (var gi = 0; gi < longS.length; gi++) { tg -= longS[gi][1]; if (tg <= 0) { pk = longS[gi]; break; } }
+      to = pk[0];
+      var T = sMap.get(to), cand = [], cw = 0, rr2 = (all.find(function (R) { return R.id === to; }) || { r: 0 }).r;
+      state.blocks.forEach(function (b) { if (Math.abs(b.x - T.x) > rr2 || Math.abs(b.y - T.y) > rr2) return; var a = b.jobs + 0.3 * b.pop; if (a > 0 && nearA(b) === to) { cand.push([b, a]); cw += a; } });
+      var tc = r() * cw; dest = cand.length ? cand[cand.length - 1][0] : { x: T.x, y: T.y, jobs: 0, pop: 0 };
+      for (var ci = 0; ci < cand.length; ci++) { tc -= cand[ci][1]; if (tc <= 0) { dest = cand[ci][0]; break; } }
+    }
+    // the route, as legs on lines with changes in between
+    var chain = []; for (var c = best.get(to); c >= 0; c = prev[c]) chain.push(c); chain.reverse();
+    var legs = [], changes = [], cur = null, load = state.stats && state.stats.edgeLoad || {};
+    for (var k2 = 1; k2 < chain.length; k2++) {
+      var ed = via[chain[k2]], A = nodes[chain[k2 - 1]], B = nodes[chain[k2]];
+      if (ed.e) {
+        if (!cur || cur.lid !== ed.e.lid) { cur = { lid: ed.e.lid, ids: [A.sid], min: 0, km: 0, load: 0 }; legs.push(cur); }
+        cur.ids.push(B.sid); cur.min += ed.w; cur.km += ed.e.km; cur.load = Math.max(cur.load, load[ed.e.lid + ':' + ed.e.i] || 0);
+      } else {
+        changes.push({ at: A.sid, to: B.sid, walkM: ed.walk || 0, min: ed.w });
+        cur = null;
+      }
+    }
+    var walkIn = distM(home, S0), walkOut = distM(dest, sMap.get(to));
+    // more than 2 km from the stop (an airport's 25 km reach) they do not walk: a lift, a taxi or local transport, about 25 km/h
+    function accessMin(m) { return m > 2000 ? 5 + m / 416 : m / BAL.walkSpeed; }
+    var total = accessMin(walkIn) + dist[best.get(to)] + accessMin(walkOut);
+    return { ok: true, kind: destKind, home: { x: home.x, y: home.y, pop: home.pop }, dest: { x: dest.x, y: dest.y, jobs: dest.jobs, lm: dest.lm },
+      from: sid, to: to, walkIn: walkIn, walkOut: walkOut, inMin: accessMin(walkIn), outMin: accessMin(walkOut), wait: BAL.waitMin, legs: legs, changes: changes, total: total, straightKm: distM(home, dest) / 1000 };
+  }
+
   function deleteLine(state, lineId) {
     var line = lineById(state, lineId);
     if (!line) return { ok: false };
+    state.lines.forEach(function (o) { if (o.branchOf === lineId) delete o.branchOf; });   // its branches become lines of their own
     state.balance += line.vehicles * vehPrice(line) * 0.5;
     state.lines = state.lines.filter(function (L) { return L.id !== lineId; });
     return { ok: true };
@@ -910,7 +1099,7 @@
     undoLastStop: undoLastStop, insertStopInLine: insertStopInLine, removeStopFromLine: removeStopFromLine, setVehicles: setVehicles, setVehicleCount: setVehicleCount, deleteLine: deleteLine, reverseLine: reverseLine,
     toggleFlip: toggleFlip, lineById: lineById, stationMap: stationMap, edgeLenPx: edgeLenPx, edgeLenFor: edgeLenFor,
     TIERS: TIERS, tierOf: tierOf, baseTier: baseTier, vehCap: vehCap, vehPrice: vehPrice, vehDay: vehDay, setTier: setTier, tierSwitchCost: tierSwitchCost,
-    fixLineColor: fixLineColor, isLoop: isLoop, stopCount: stopCount, openLoop: openLoop, walkLinks: walkLinks,
+    createBranch: createBranch, samplePassenger: samplePassenger, sharedWithParent: sharedWithParent, fixLineColor: fixLineColor, isLoop: isLoop, stopCount: stopCount, openLoop: openLoop, walkLinks: walkLinks,
     lineLenPx: lineLenPx, roundTripHours: roundTripHours, peakCapacity: peakCapacity, stopCost: stopCost,
     fmtMoney: fmtMoney, reachList: reachList, setHooks: function (h) { HOOKS = h || {}; }, getFx: getFx
   };

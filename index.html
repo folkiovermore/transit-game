@@ -49,6 +49,7 @@
     <div class="lg"><span class="lgbox dark"></span><span>Dark square: not loaded yet, zoom in</span></div>
   </div>
   <div id="loadTag" class="loadtag hidden" role="status"></div>
+  <button type="button" id="undoBtn" class="undobtn hidden" aria-label="Undo the last change"></button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <div id="start" class="overlay">
@@ -65,7 +66,7 @@
       <label for="tileKey" class="muted small">Map key (optional). A free CARTO key gives the proper dark map: carto.com/basemaps/apikey</label>
       <input id="tileKey" type="text" placeholder="Paste key here" autocomplete="off" autocapitalize="off" spellcheck="false">
       <button id="importBtn" type="button" class="btn big">Load backup file…</button>
-      <input id="importFile" type="file" accept=".json,application/json" hidden>
+      <input id="importFile" type="file" accept=".json,.gz,application/json,application/gzip,application/x-gzip" hidden>
       <p class="muted small">Map data © OpenStreetMap contributors, tiles © CARTO. Needs an internet connection.</p>
     </div>
   </div>

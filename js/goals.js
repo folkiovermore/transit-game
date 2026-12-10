@@ -87,9 +87,21 @@
   }
   /* v75: events at real landmarks you serve (a stop on a working line within 400 m). */
   function lmNear(state, kinds) {
-    var sMap = S.stationMap(state), pts = [], out = [];
-    working(state).forEach(function (L) { L.stations.forEach(function (id) { var q = sMap.get(id); if (q) pts.push(q); }); });
-    (state.landmarks || []).forEach(function (l) { if (kinds.indexOf(l.kind) < 0) return; for (var i = 0; i < pts.length; i++) if (distM(state, pts[i], l) <= 400) { out.push(l); return; } });
+    var sMap = S.stationMap(state), grid = {}, out = [], CELL = 400, seen = {};
+    working(state).forEach(function (L) { L.stations.forEach(function (id) {
+      if (seen[id]) return; seen[id] = 1;
+      var q = sMap.get(id); if (!q) return;
+      var c = 400 / S.mScale(state, q.y), k = Math.floor(q.x / c) + ',' + Math.floor(q.y / c);
+      (grid[k] || (grid[k] = [])).push(q);
+    }); });
+    (state.landmarks || []).forEach(function (l) {
+      if (kinds.indexOf(l.kind) < 0) return;
+      var c = CELL / S.mScale(state, l.y), cx = Math.floor(l.x / c), cy = Math.floor(l.y / c);
+      for (var gx = cx - 1; gx <= cx + 1; gx++) for (var gy = cy - 1; gy <= cy + 1; gy++) {
+        var list = grid[gx + ',' + gy]; if (!list) continue;
+        for (var i = 0; i < list.length; i++) if (distM(state, list[i], l) <= 400) { out.push(l); return; }
+      }
+    });
     return out;
   }
   function lmEvent(kinds, title, text, r, mult, days, season) {
@@ -263,11 +275,8 @@
    ['Africa', 'AO BF BI BJ BW CD CF CG CI CM CV DJ DZ EG ER ET GA GH GM GN GQ GW KE KM LR LS LY MA MG ML MR MU MW MZ NA NE NG RW SC SD SL SN SO SS ST SZ TD TG TN TZ UG ZA ZM ZW'],
    ['Oceania', 'AU FJ NZ PG SB VU WS TO']].forEach(function (c) { c[1].split(' ').forEach(function (k) { CONTINENT[k] = c[0]; }); });
   var LM_W = { stadium: 400, themepark: 300, zoo: 200, mall: 250, attraction: 120, museum: 100 }, LM_ICON = { stadium: '🏟', themepark: '🎢', zoo: '🦁', mall: '🛍', attraction: '⭐', museum: '🏛' };
-  function lmServed(state) {   // landmarks with a stop on a working line within 400 m
-    var sMap = S.stationMap(state), pts = [], out = [];
-    working(state).forEach(function (L) { L.stations.forEach(function (id) { var q = sMap.get(id); if (q) pts.push(q); }); });
-    (state.landmarks || []).forEach(function (l) { if (!LM_W[l.kind]) return; for (var i = 0; i < pts.length; i++) if (distM(state, pts[i], l) <= 400) { out.push(l); return; } });
-    return out;
+  function lmServed(state) {   // landmarks with a stop on a working line within 400 m (v83: grid lookup, thousands of landmarks)
+    return lmNear(state, Object.keys(LM_W));
   }
   function pickUsed(state, m, filter) {
     var c = Object.keys(m.modeCount).filter(filter || function () { return true; });
@@ -283,7 +292,7 @@
 
   function metrics(state) {
     var lines = working(state), sMap = S.stationMap(state);
-    var m = { lines: lines.length, maxKm: 0, modes: {}, ccs: [], stationsWithCc: 0, maxLineProfit: 0, allBus: lines.length > 0, maxLoad: 0, stuck: 0, vehicles: 0, maxHub: 0, planeRiders: 0, profitable: 0, stops: 0, maxStops: 0, crossBorder: false, kmMode: {}, named: 0, maxLineRiders: 0, waiting: 0, reachPop: 0, reachJobs: 0, totalPop: 0, totalJobs: 0, maxLoopStops: 0, modeHub: 0, airHub: 0, modeCount: {}, modeFleet: {}, modeRiders: {}, groundKm: 0, netModes: 0, conts: [] };
+    var m = { lines: lines.length, maxKm: 0, modes: {}, ccs: [], stationsWithCc: 0, maxLineProfit: 0, allBus: lines.length > 0, maxLoad: 0, stuck: 0, vehicles: 0, maxHub: 0, planeRiders: 0, profitable: 0, stops: 0, maxStops: 0, crossBorder: false, kmMode: {}, named: 0, maxLineRiders: 0, waiting: 0, reachPop: 0, reachJobs: 0, totalPop: 0, totalJobs: 0, maxLoopStops: 0, modeHub: 0, airHub: 0, modeCount: {}, modeFleet: {}, modeRiders: {}, groundKm: 0, netModes: 0, conts: [], real: 0, walks: 0, upgraded: 0, topTier: 0, minLoad: 99, lmServed: 0, stadiums: 0, maxLineKmGround: 0 };
     var stModes = {}, stPlanes = {};
     var hubCount = {};
     var stats = state.stats || { lines: {}, riders: 0, profit: 0 };
@@ -307,6 +316,10 @@
         if (L.mode === 'plane') { stPlanes[sid] = (stPlanes[sid] || 0) + 1; m.airHub = Math.max(m.airHub, stPlanes[sid]); }
       });
       if (L.mode !== 'bus') m.allBus = false;
+      var TT = S.TIERS && S.TIERS[L.mode];   // v83 goal data: vehicle types, ground length
+      if (TT && L.tier !== undefined && L.tier > S.baseTier(L.mode)) m.upgraded++;
+      if (TT && L.tier === TT.length - 1) m.topTier++;
+      if (L.mode !== 'plane') m.maxLineKmGround = Math.max(m.maxLineKmGround, lkm);
       var ls = stats.lines[L.id];
       if (ls) {
         m.maxLineProfit = Math.max(m.maxLineProfit, ls.profit); m.maxLoad = Math.max(m.maxLoad, ls.load);
@@ -315,6 +328,7 @@
         m.maxLineRiders = Math.max(m.maxLineRiders, ls.riders);
         m.modeRiders[L.mode] = Math.max(m.modeRiders[L.mode] || 0, ls.riders);
         if (ls.load >= 0.95 && L.vehicles >= S.BAL.maxVehicles) m.stuck++;     // full and cannot take more vehicles
+        if (L.vehicles > 0) m.minLoad = Math.min(m.minLoad, ls.load);
       }
       L.stations.forEach(function (id) {
         if (seen[id]) return; seen[id] = true; ids.push(id);
@@ -324,6 +338,10 @@
       });
     });
     m.stops = ids.length;
+    ids.forEach(function (id) { var q = sMap.get(id); if (q && q.real) m.real++; });
+    m.walks = (stats.walk || []).length;
+    if (m.minLoad === 99) m.minLoad = 0;
+    var lsv = lmServed(state); m.lmServed = lsv.length; m.stadiums = lsv.filter(function (l) { return l.kind === 'stadium'; }).length;
     m.ccs.forEach(function (cc) { var ct = CONTINENT[cc]; if (ct && m.conts.indexOf(ct) < 0) m.conts.push(ct); });
     // modes joined into one network by shared stations
     var np = {};
@@ -337,7 +355,9 @@
     state.stations.forEach(function (q) { if (q.custom) m.named++; });
     var wt = state.stats && state.stats.waiting;
     if (wt) Object.keys(wt).forEach(function (k) { m.waiting += wt[k] || 0; });
-    var cv = S.coverage(state);
+    // v83: coverage scans every home and job block, so it is worked out once per new set of numbers (state.stats), not on every goal check
+    var cv = state.stats && state.stats._cov && state.stats._covN === state.blocks.length ? state.stats._cov : S.coverage(state);
+    if (state.stats) { try { Object.defineProperty(state.stats, '_cov', { value: cv, enumerable: false, configurable: true, writable: true }); Object.defineProperty(state.stats, '_covN', { value: state.blocks.length, enumerable: false, configurable: true, writable: true }); } catch (e) { /* ignore */ } }
     m.reachPop = cv.popReached; m.reachJobs = cv.jobsReached; m.totalPop = cv.pop; m.totalJobs = cv.jobs;
     // separate places: stops that share a line or sit within 15 km of each other belong together
     var parent = {};
@@ -526,6 +546,31 @@
       var N = m.stops + 8;
       return { kind: 'contract', title: 'Open 8 new stops within 15 days', desc: 'Have ' + N + ' stops on working lines (you have ' + m.stops + ' now). No penalty if you miss it.', target: N, days: 15, reward: round5k(base * 1.4) };
     },
+    // ---- v83 ----
+    realnames: function (state, m, base) {
+      if (state.source !== 'osm' || m.stops < 10 || m.real >= m.stops) return null;
+      var N = Math.min(m.stops, m.real + Math.max(10, Math.round(m.stops * 0.1)));
+      return { kind: 'build', title: 'Real names: ' + N + ' stops', desc: 'Stops on working lines named after the real stop or station. Tap a stop and Use the real stop here, or Menu > Use real stops for all my stops. ' + m.real + ' now.', target: N, reward: round5k(base * 0.9) };
+    },
+    walklinks: function (state, m, base) {
+      if (m.lines < 3) return null;
+      var N = m.walks + (m.walks < 5 ? 1 : 2);
+      return { kind: 'build', title: N + ' walking interchanges', desc: 'Pairs of stops on different lines within 350 m of each other (the dotted white links). ' + m.walks + ' now.', target: N, reward: round5k(base * 1.1) };
+    },
+    upgrade: function (state, m, base) {
+      if (!S.TIERS || m.lines < 2) return null;
+      var N = m.upgraded + 2;
+      return { kind: 'build', title: 'Bigger vehicles on ' + N + ' lines', desc: 'Lines running a bigger vehicle type than standard (Change type in the line panel). ' + m.upgraded + ' now.', target: N, reward: round5k(base * 1.0) };
+    },
+    landmarks: function (state, m, base) {
+      if (!(state.landmarks || []).length) return null;
+      var N = m.lmServed + Math.max(3, Math.round(m.lmServed * 0.15));
+      return { kind: 'build', title: 'Serve ' + N + ' landmarks', desc: 'Stadiums, sights, museums, zoos, theme parks and shopping centres with a stop within 400 m. ' + m.lmServed + ' now.', target: N, reward: round5k(base * 1.3) };
+    },
+    lean: function (state, m, base) {
+      if (m.lines < 4) return null;
+      return { kind: 'challenge', title: 'Lean network: every line 25% full', desc: 'Every working line at least 25% full at peak, so no vehicles stand around empty. Fewer vehicles or a smaller vehicle type help.', target: 0.25, reward: round5k(base * 1.8) };
+    },
     landmark: function (state, m, base) {   // v73: serve a real landmark
       var lms = (state.landmarks || []).filter(function (l) { return LM_W[l.kind]; });
       if (!lms.length || !m.lines) return null;
@@ -631,6 +676,11 @@
       case 'dailyriders': case 'ridersoon': f = st.riders / g.target; text = num(st.riders) + ' of ' + num(g.target) + ' a day'; break;
       case 'profit': f = st.profit / g.target; text = money(st.profit) + ' of ' + money(g.target) + ' a day'; break;
       case 'balance': f = state.balance / g.target; text = money(state.balance) + ' of ' + money(g.target); break;
+      case 'realnames': f = m.real / g.target; text = m.real + ' of ' + g.target + ' stops'; break;
+      case 'walklinks': f = m.walks / g.target; text = m.walks + ' of ' + g.target + ' links'; break;
+      case 'upgrade': f = m.upgraded / g.target; text = m.upgraded + ' of ' + g.target + ' lines'; break;
+      case 'landmarks': f = m.lmServed / g.target; text = m.lmServed + ' of ' + g.target + ' landmarks'; break;
+      case 'lean': f = Math.min(1, m.minLoad / g.target); text = 'Emptiest line: ' + Math.round(m.minLoad * 100) + '% full (goal 25%)'; break;
       case 'landmark':
       case 'spot': {
         var sMap = S.stationMap(state), hit = false;
@@ -728,7 +778,7 @@
     return added;
   }
   function remember(G, key) { if (!G.recent) G.recent = []; G.recent.unshift(key); if (G.recent.length > 12) G.recent.length = 12; }
-  function kindOf(key) { return { linelen: 'build', places: 'build', countries: 'build', lines: 'build', modeline: 'build', pax: 'numbers', dailyriders: 'numbers', profit: 'numbers', balance: 'numbers', spot: 'contract', ridersoon: 'contract', busonly: 'challenge', allprofit: 'challenge', airline: 'challenge', starline: 'challenge', hub: 'build', fleet: 'numbers', stops: 'build', modemix: 'build', longstops: 'build', crossborder: 'build', modekm: 'build', namer: 'build', reachpop: 'numbers', reachjobs: 'numbers', busyline: 'numbers', waiting: 'challenge', quickbal: 'contract', quickprofit: 'contract', quickstops: 'contract', loop: 'build', modehub: 'build', continents: 'build', airhub: 'build', modefleet: 'numbers', moderiders: 'numbers', modecount: 'build', groundkm: 'build', netmodes: 'build', longflight: 'build', rescue: 'contract', quickplace: 'contract', landmark: 'build' }[key]; }
+  function kindOf(key) { return { linelen: 'build', places: 'build', countries: 'build', lines: 'build', modeline: 'build', pax: 'numbers', dailyriders: 'numbers', profit: 'numbers', balance: 'numbers', spot: 'contract', ridersoon: 'contract', busonly: 'challenge', allprofit: 'challenge', airline: 'challenge', starline: 'challenge', hub: 'build', fleet: 'numbers', stops: 'build', modemix: 'build', longstops: 'build', crossborder: 'build', modekm: 'build', namer: 'build', reachpop: 'numbers', reachjobs: 'numbers', busyline: 'numbers', waiting: 'challenge', quickbal: 'contract', quickprofit: 'contract', quickstops: 'contract', loop: 'build', modehub: 'build', continents: 'build', airhub: 'build', modefleet: 'numbers', moderiders: 'numbers', modecount: 'build', groundkm: 'build', netmodes: 'build', longflight: 'build', rescue: 'contract', quickplace: 'contract', landmark: 'build', realnames: 'build', walklinks: 'build', upgrade: 'build', landmarks: 'build', lean: 'challenge' }[key]; }
 
   /* Drop a goal you do not want, free. A different one takes its place. */
   function skip(state, id) {
@@ -776,7 +826,7 @@
   function oneAch(group, id, icon, title, desc, test) { ACH.push({ id: id, group: group, icon: icon, title: title, desc: desc, test: test }); }
   function achLine(state, f) { return working(state).some(function (L) { return L.vehicles > 0 && f(L); }); }
   function topTier(mode) { return function (state) { return achLine(state, function (L) { var t = S.TIERS && S.TIERS[mode]; return L.mode === mode && t && L.tier === t.length - 1; }); }; }
-  var GROUPS = [['pax', 'Passengers carried'], ['riders', 'Riders a day'], ['profit', 'Profit a day'], ['bal', 'Savings'], ['lines', 'Lines'], ['stops', 'Stops'], ['ctry', 'Countries'], ['cont', 'Continents'], ['reach', 'People near a stop'], ['days', 'Time'], ['goals', 'Goals done'], ['net', 'Network'], ['fleet', 'Fleet'], ['far', 'Distance']];
+  var GROUPS = [['pax', 'Passengers carried'], ['riders', 'Riders a day'], ['profit', 'Profit a day'], ['bal', 'Savings'], ['lines', 'Lines'], ['stops', 'Stops'], ['ctry', 'Countries'], ['cont', 'Continents'], ['reach', 'People near a stop'], ['days', 'Time'], ['goals', 'Goals done'], ['net', 'Network'], ['fleet', 'Fleet'], ['far', 'Distance'], ['gkm', 'Ground routes'], ['planes', 'Airline'], ['real', 'Real names'], ['lms', 'Landmarks']];
   tierAch('pax', '🎟', [[1e6, 'First million', 'Carry 1 million passengers in total'], [1e7, 'Ten million'], [1e8, 'Hundred million'], [1e9, 'A billion journeys'], [1e10, 'Ten billion journeys']], function (state) { return state.lifetimePax || 0; });
   tierAch('riders', '👥', [[1e4, 'Busy town', '10,000 riders in one day'], [1e5, 'Big city'], [1e6, 'Million a day'], [5e6, 'Five million a day']], function (state) { return state.stats ? state.stats.riders : 0; });
   tierAch('profit', '💶', [[1e5, 'In the money', '€100k profit in one day'], [1e6, 'A million a day'], [1e7, 'Ten million a day'], [1e8, 'Hundred million a day'], [1e9, 'A billion a day']], function (state) { return state.stats ? state.stats.profit : 0; }, '€');
@@ -809,8 +859,27 @@
   oneAch('far', 'km100', '📏', 'Long line', 'A ground line 100 km long', function (state, m) { return Object.keys(m.kmMode).some(function (k) { return k !== 'plane' && m.kmMode[k] >= 100; }); });
   oneAch('far', 'fly5000', '🌐', 'Long haul', 'A flight of 5,000 km', function (state, m) { return (m.kmMode.plane || 0) >= 5000; });
   oneAch('far', 'fly10000', '🌏', 'Ultra long haul', 'A flight of 10,000 km', function (state, m) { return (m.kmMode.plane || 0) >= 10000; });
+  // ---- v83: more badges ----
+  oneAch('far', 'fly14000', '🛰', 'Longest flight', 'A flight of 14,000 km, like Singapore to New York', function (state, m) { return (m.kmMode.plane || 0) >= 14000; });
+  oneAch('far', 'ground500', '🚄', 'Cross-country', 'A ground line 500 km long', function (state, m) { return m.maxLineKmGround >= 500; });
+  tierAch('gkm', '🛤', [[1000, 'Thousand kilometres', '1,000 km of routes on the ground'], [5000, 'Five thousand kilometres'], [10000, 'Ten thousand kilometres']], function (state, m) { return m.groundKm; });
+  tierAch('planes', '✈', [[10, 'Airline', '10 plane lines'], [25, 'Flag carrier', '25 plane lines'], [50, 'Global airline', '50 plane lines']], function (state, m) { return m.modeCount.plane || 0; });
+  tierAch('real', '🏷', [[50, 'On the map', '50 stops with real names'], [250, 'Real network', '250 stops with real names'], [500, 'Every name right', '500 stops with real names']], function (state, m) { return m.real; });
+  tierAch('lms', '🎡', [[100, 'City break', 'Stops near 100 landmarks'], [250, 'Travel guide', 'Stops near 250 landmarks']], function (state, m) { return m.lmServed; });
+  oneAch('net', 'hub10', '🌟', 'Mega hub', 'One stop served by 10 lines', function (state, m) { return m.maxHub >= 10; });
+  oneAch('net', 'modehub4', '🚉', 'Grand terminal', 'One stop served by 4 different modes', function (state, m) { return m.modeHub >= 4; });
+  oneAch('net', 'netall', '🌐', 'One big network', 'All 9 modes joined in one connected network', function (state, m) { return m.netModes >= 9; });
+  oneAch('net', 'walk5', '👟', 'Short walks', '5 walking interchanges', function (state, m) { return m.walks >= 5; });
+  oneAch('net', 'loop20', '🔄', 'Circle line', 'A loop line with 20 stops', function (state, m) { return m.maxLoopStops >= 20; });
+  oneAch('net', 'stadiums5', '⚽', 'Away days', 'Stops near 5 stadiums', function (state, m) { return m.stadiums >= 5; });
+  oneAch('net', 'lean', '⚖', 'Lean network', 'Every line at least 25% full at peak, with 10 lines or more', function (state, m) { return m.lines >= 10 && m.minLoad >= 0.25; });
+  oneAch('fleet', 'upg10', '⬆', 'Fleet renewal', '10 lines with bigger vehicles than standard', function (state, m) { return m.upgraded >= 10; });
+  oneAch('fleet', 'top5', '🏆', 'Biggest and best', '5 lines running the biggest vehicle type', function (state, m) { return m.topTier >= 5; });
+  oneAch('fleet', 'ferries5', '⚓', 'Admiral', '5 ferry lines', function (state, m) { return (m.modeCount.ferry || 0) >= 5; });
+  oneAch('fleet', 'cashcow', '🐄', 'Cash cow', 'One line making €25 million a day', function (state, m) { return m.maxLineProfit >= 2.5e7; });
+  oneAch('fleet', 'megaline', '🚇', 'Mega line', 'One line with 250,000 riders a day', function (state, m) { return m.maxLineRiders >= 250000; });
 
-  var DESC = { pax: '{n} passengers carried in total', riders: '{n} riders in one day', profit: '€{n} profit in one day', bal: '€{n} in the bank', lines: '{n} lines running', stops: '{n} stops on working lines', ctry: 'Lines in {n} countries', cont: 'Lines on {n} continents', reach: '{n} people live near a stop', days: 'Reach day {n}', goals: 'Finish {n} goals' };
+  var DESC = { pax: '{n} passengers carried in total', riders: '{n} riders in one day', profit: '€{n} profit in one day', bal: '€{n} in the bank', lines: '{n} lines running', stops: '{n} stops on working lines', ctry: 'Lines in {n} countries', cont: 'Lines on {n} continents', reach: '{n} people live near a stop', days: 'Reach day {n}', goals: 'Finish {n} goals', gkm: '{n} km of routes on the ground', planes: '{n} plane lines', real: '{n} stops with real names', lms: 'Stops near {n} landmarks' };
   function big(v) { return v >= 1e9 ? (v / 1e9) + ' billion' : v >= 1e6 ? (v / 1e6) + ' million' : v >= 1e5 && v % 1000 === 0 ? (v / 1000) + 'k' : num(v); }
   function achDone(state, a, m) { return a.test ? !!a.test(state, m) : a.get(state, m) >= a.target; }
   function checkAch(state, m) {
