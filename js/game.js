@@ -1090,6 +1090,14 @@
       if (ta && (tag + ta + ' ' + nm).length <= 40) nm = ta + ' ' + nm;
     }
     nm = tag + nm;
+    if (nm.length > 40 && !loop && L.mode !== 'plane' && !(ta && tb && ta !== tb)) {   // v101: too long: keep only the area part of names like "Grottarossa/Istituto Asisium"
+      var cut = function (x) { x = shortName(x); var i = x.indexOf('/'); return i > 0 ? x.slice(0, i).trim() : x; };   // keep the area: "Grottarossa"
+      var nm2 = tag + cut(a.name) + ' - ' + cut(b.name);
+      if (ta && (tag + ta + ' ' + cut(a.name) + ' - ' + cut(b.name)).length <= 40) nm2 = tag + ta + ' ' + cut(a.name) + ' - ' + cut(b.name);
+      if (nm2.length > 40) nm2 = tag + cut(a.name).slice(0, Math.max(6, 39 - tag.length - 3 - cut(b.name).length)).trim() + ' - ' + cut(b.name);
+      nm = nm2;
+    }
+    if (nm.length > 40 && !loop && L.mode !== 'plane' && ta && tb && ta !== tb) nm = tag + ta.split(/[\s-]/)[0] + ' - ' + tb.split(/[\s-]/)[0];   // v101: "Ostrów Lubelski - Międzyrzec Podlaski" -> "Ostrów - Międzyrzec"
     return nm.length > 40 ? nm.slice(0, 39) + '…' : nm;
   }
   var autoAsked = {};
@@ -2302,7 +2310,7 @@
     ui.lastS = 0;
     $('start').className = 'overlay hidden';
     $('over').className = 'overlay hidden';
-    relayout(); initCalc(); undoReset(); loadPlaces();
+    relayout(); initCalc(); undoReset(); loadPlaces(); updateAutoNames();
     if (state.stats && state.stats.lines && calc.ok) requestStats();   // a loaded game shows its saved numbers at once and the worker refreshes them
     else state.stats = S.computeNetwork(state);
     if (window.TGGoals) { TGGoals.ensure(state); var evs0 = TGGoals.check(state); setTimeout(function () { handleEvents(evs0.filter(function (e) { return e.type === 'ach' || e.type === 'achBulk'; })); }, 1500); }
