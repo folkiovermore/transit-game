@@ -774,11 +774,15 @@
       var recent = G.recent || [], notRecent = keys.filter(function (k) { return recent.indexOf(k) < 0; });
       if (notRecent.length >= 3) keys = notRecent;
       // prefer a kind that is not shown yet, and not the one just completed
-      var fresh = keys.filter(function (k) { var kd = kindOf(k); return haveKinds.indexOf(kd) < 0 && kd !== G.lastKind; });
-      var pool = fresh.length ? fresh : keys;
+      // v104: no longer one goal of each kind; at most one numbers goal and one challenge at a time, place goals weighted up (goalWeight)
+      var capped = keys.filter(function (k) { var kd = kindOf(k); return !((kd === 'numbers' || kd === 'challenge') && haveKinds.indexOf(kd) >= 0); });
+      var pool = capped.length ? capped : keys;
       var g = null, tries = pool.slice();
       while (!g && tries.length) {
-        var k = tries.splice(Math.floor(rnd(state) * tries.length) % tries.length, 1)[0];
+        var tw = 0; tries.forEach(function (q) { tw += goalWeight(q); });
+        var pk = rnd(state) * tw, ix = 0;
+        for (; ix < tries.length - 1; ix++) { pk -= goalWeight(tries[ix]); if (pk <= 0) break; }
+        var k = tries.splice(ix, 1)[0];
         g = makeGoal(state, k, m);
       }
       if (!g) {   // nothing in the preferred group fits this game right now: try every other type, then the recent ones too
@@ -794,6 +798,9 @@
     }
     return added;
   }
+  /* v104: goals that send you somewhere on the map come up 3x as often, number goals (save, earn, carry X) a third as often */
+  var PLACE_GOALS = { spot: 1, landmark: 1, landmarks: 1, quickplace: 1, places: 1, countries: 1, crossborder: 1, continents: 1, longflight: 1 };
+  function goalWeight(k) { return PLACE_GOALS[k] ? 3 : kindOf(k) === 'numbers' ? 0.33 : 1; }
   function remember(G, key) { if (!G.recent) G.recent = []; G.recent.unshift(key); if (G.recent.length > 12) G.recent.length = 12; }
   function kindOf(key) { return { linelen: 'build', places: 'build', countries: 'build', lines: 'build', modeline: 'build', pax: 'numbers', dailyriders: 'numbers', profit: 'numbers', balance: 'numbers', spot: 'contract', ridersoon: 'contract', busonly: 'challenge', allprofit: 'challenge', airline: 'challenge', starline: 'challenge', hub: 'build', fleet: 'numbers', stops: 'build', modemix: 'build', longstops: 'build', crossborder: 'build', modekm: 'build', namer: 'build', reachpop: 'numbers', reachjobs: 'numbers', busyline: 'numbers', waiting: 'challenge', quickbal: 'contract', quickprofit: 'contract', quickstops: 'contract', loop: 'build', modehub: 'build', continents: 'build', airhub: 'build', modefleet: 'numbers', moderiders: 'numbers', modecount: 'build', groundkm: 'build', netmodes: 'build', longflight: 'build', rescue: 'contract', quickplace: 'contract', landmark: 'build', realnames: 'build', walklinks: 'build', upgrade: 'build', landmarks: 'build', lean: 'challenge' }[key]; }
 
@@ -848,7 +855,7 @@
   function oneAch(group, id, icon, title, desc, test) { ACH.push({ id: id, group: group, icon: icon, title: title, desc: desc, test: test }); }
   function achLine(state, f) { return working(state).some(function (L) { return L.vehicles > 0 && f(L); }); }
   function topTier(mode) { return function (state) { return achLine(state, function (L) { var t = S.TIERS && S.TIERS[mode]; return L.mode === mode && t && L.tier === t.length - 1; }); }; }
-  var GROUPS = [['pax', 'Passengers carried'], ['riders', 'Riders a day'], ['profit', 'Profit a day'], ['bal', 'Savings'], ['lines', 'Lines'], ['stops', 'Stops'], ['ctry', 'Countries'], ['cont', 'Continents'], ['reach', 'People near a stop'], ['days', 'Time'], ['goals', 'Goals done'], ['net', 'Network'], ['fleet', 'Fleet'], ['far', 'Distance'], ['gkm', 'Ground routes'], ['planes', 'Airline'], ['real', 'Real names'], ['lms', 'Landmarks'], ['req', 'City requests']];
+  var GROUPS = [['pax', 'Passengers carried'], ['riders', 'Riders a day'], ['profit', 'Profit a day'], ['bal', 'Savings'], ['lines', 'Lines'], ['stops', 'Stops'], ['ctry', 'Countries'], ['cont', 'Continents'], ['reach', 'People near a stop'], ['days', 'Time'], ['goals', 'Goals done'], ['net', 'Network'], ['fleet', 'Fleet'], ['far', 'Distance'], ['gkm', 'Ground routes'], ['planes', 'Airline'], ['real', 'Real names'], ['lms', 'Landmarks'], ['req', 'City requests'], ['jour', 'Journeys']];
   tierAch('pax', '🎟', [[1e6, 'First million', 'Carry 1 million passengers in total'], [1e7, 'Ten million'], [1e8, 'Hundred million'], [1e9, 'A billion journeys'], [1e10, 'Ten billion journeys']], function (state) { return state.lifetimePax || 0; });
   tierAch('riders', '👥', [[1e4, 'Busy town', '10,000 riders in one day'], [1e5, 'Big city'], [1e6, 'Million a day'], [5e6, 'Five million a day']], function (state) { return state.stats ? state.stats.riders : 0; });
   tierAch('profit', '💶', [[1e5, 'In the money', '€100k profit in one day'], [1e6, 'A million a day'], [1e7, 'Ten million a day'], [1e8, 'Hundred million a day'], [1e9, 'A billion a day']], function (state) { return state.stats ? state.stats.profit : 0; }, '€');
@@ -889,6 +896,7 @@
   tierAch('real', '🏷', [[50, 'On the map', '50 stops with real names'], [250, 'Real network', '250 stops with real names'], [500, 'Every name right', '500 stops with real names']], function (state, m) { return m.real; });
   tierAch('lms', '🎡', [[100, 'City break', 'Stops near 100 landmarks'], [250, 'Travel guide', 'Stops near 250 landmarks']], function (state, m) { return m.lmServed; });
   tierAch('req', '🏛', [[1, 'Good neighbour', 'Complete a city request'], [5, 'Town hall regular'], [15, 'Council favourite'], [40, 'Freedom of the city']], function (state) { return (state.req && state.req.done) || 0; });   // v93
+  tierAch('jour', '🧭', [[1, 'Pathfinder', 'Finish a journey'], [3, 'Wayfarer', 'Finish 3 journeys'], [10, 'Grand tour', 'Finish 10 journeys']], function (state) { return (state.req && state.req.jdone) || 0; });   // v104
   oneAch('net', 'hub10', '🌟', 'Mega hub', 'One stop served by 10 lines', function (state, m) { return m.maxHub >= 10; });
   oneAch('net', 'modehub4', '🚉', 'Grand terminal', 'One stop served by 4 different modes', function (state, m) { return m.modeHub >= 4; });
   oneAch('net', 'netall', '🌐', 'One big network', 'All 9 modes joined in one connected network', function (state, m) { return m.netModes >= 9; });
@@ -902,7 +910,7 @@
   oneAch('fleet', 'cashcow', '🐄', 'Cash cow', 'One line making €25 million a day', function (state, m) { return m.maxLineProfit >= 2.5e7; });
   oneAch('fleet', 'megaline', '🚇', 'Mega line', 'One line with 250,000 riders a day', function (state, m) { return m.maxLineRiders >= 250000; });
 
-  var DESC = { req: 'Complete {n} city requests', pax: '{n} passengers carried in total', riders: '{n} riders in one day', profit: '€{n} profit in one day', bal: '€{n} in the bank', lines: '{n} lines running', stops: '{n} stops on working lines', ctry: 'Lines in {n} countries', cont: 'Lines on {n} continents', reach: '{n} people live near a stop', days: 'Reach day {n}', goals: 'Finish {n} goals', gkm: '{n} km of routes on the ground', planes: '{n} plane lines', real: '{n} stops with real names', lms: 'Stops near {n} landmarks' };
+  var DESC = { req: 'Complete {n} city requests', jour: 'Finish {n} journeys', pax: '{n} passengers carried in total', riders: '{n} riders in one day', profit: '€{n} profit in one day', bal: '€{n} in the bank', lines: '{n} lines running', stops: '{n} stops on working lines', ctry: 'Lines in {n} countries', cont: 'Lines on {n} continents', reach: '{n} people live near a stop', days: 'Reach day {n}', goals: 'Finish {n} goals', gkm: '{n} km of routes on the ground', planes: '{n} plane lines', real: '{n} stops with real names', lms: 'Stops near {n} landmarks' };
   function big(v) { return v >= 1e9 ? (v / 1e9) + ' billion' : v >= 1e6 ? (v / 1e6) + ' million' : v >= 1e5 && v % 1000 === 0 ? (v / 1000) + 'k' : num(v); }
   function achDone(state, a, m) { return a.test ? !!a.test(state, m) : a.get(state, m) >= a.target; }
   function checkAch(state, m) {
@@ -950,11 +958,11 @@
   }
   function moodOf(state, key) { var R = ensureReq(state); return R.mood[key] === undefined ? 50 : R.mood[key]; }
   function setMood(state, key, d) { var R = ensureReq(state); R.mood[key] = Math.max(0, Math.min(100, moodOf(state, key) + d)); }
-  function netGroups(state) {   // which stops are joined together by lines, shared stops and walking interchanges
+  function netGroups(state, groundOnly) {   // which stops are joined together by lines, shared stops and walking interchanges (v104: groundOnly leaves flights out)
     var par = {};
     function f(a) { while (par[a] !== undefined && par[a] !== a) { par[a] = par[par[a]] === undefined ? par[a] : par[par[a]]; a = par[a]; } return a; }
     function u(a, b) { if (par[a] === undefined) par[a] = a; if (par[b] === undefined) par[b] = b; var x = f(a), y = f(b); if (x !== y) par[x] = y; }
-    working(state).forEach(function (L) { for (var i = 1; i < L.stations.length; i++) u(L.stations[0], L.stations[i]); });
+    working(state).forEach(function (L) { if (groundOnly && S.MODES[L.mode].straight) return; for (var i = 1; i < L.stations.length; i++) u(L.stations[0], L.stations[i]); });
     ((state.stats && state.stats.walk) || []).forEach(function (w) { u(w.a, w.b); });
     return function (id) { return par[id] === undefined ? null : f(id); };
   }
@@ -966,6 +974,21 @@
   function setPlaces(list) {
     PLACES = list && list.length ? list : null; PLACE_BY_NAME = {};
     (PLACES || []).forEach(function (P) { var k = normName(P.n); (PLACE_BY_NAME[k] = PLACE_BY_NAME[k] || []).push(P); });
+    markSatellites();
+  }
+  /* v104: a place within 25 km of a city at least 3 times its size is its suburb or satellite (Orsay, Saint-Germain-en-Laye, Stevenage):
+     journeys skip those, so they run between real cities. Needs P.la (latitude), which the game passes; without it nothing is marked. */
+  function markSatellites() {
+    if (!PLACES || PLACES[0].la === undefined) return;
+    var CELL = 4096, grid = {};
+    PLACES.forEach(function (P) { if (P.d) return; var k = Math.floor(P.x / CELL) + ',' + Math.floor(P.y / CELL); (grid[k] = grid[k] || []).push(P); });
+    PLACES.forEach(function (P) {
+      if (P.d) return;
+      var r = 25000 / (9.5546 * Math.cos(P.la * Math.PI / 180)), cx = Math.floor(P.x / CELL), cy = Math.floor(P.y / CELL), span = Math.ceil(r / CELL);
+      for (var i = cx - span; i <= cx + span && !P.sat; i++) for (var j = cy - span; j <= cy + span && !P.sat; j++) {
+        (grid[i + ',' + j] || []).forEach(function (Q) { if (Q !== P && Q.p >= P.p * 3 && Math.hypot(Q.x - P.x, Q.y - P.y) < r) P.sat = 1; });
+      }
+    });
   }
   function servedTowns(state) {
     var sMap = S.stationMap(state), on = {}, cities = {}, all = [];
@@ -1053,8 +1076,13 @@
     var tw = 0; keys.forEach(function (k) { tw += Math.sqrt(cities[k].stops.length); });
     var t = rnd(state) * tw, C = cities[keys[keys.length - 1]];
     for (var i = 0; i < keys.length; i++) { t -= Math.sqrt(cities[keys[i]].stops.length); if (t <= 0) { C = cities[keys[i]]; break; } }
-    var type = rnd(state) < 0.5 ? 'area' : 'town';
     var allOn = []; state.stations.forEach(function (s0) { if (on[s0.id]) allOn.push(s0); });
+    // v104: more kinds of request. Each is tried in a random order weighted as below; the old area/town requests are the fallback.
+    var kinds = [['poi', 0.25], ['airport', 0.15], ['border', 0.15], ['fresh', 0.12]], order = [];
+    while (kinds.length) { var tk = 0; kinds.forEach(function (k) { tk += k[1]; }); var pk = rnd(state) * tk, ki = 0; for (; ki < kinds.length - 1; ki++) { pk -= kinds[ki][1]; if (pk <= 0) break; } order.push(kinds.splice(ki, 1)[0][0]); }
+    if (rnd(state) < 0.4) order = [];   // about 40% of requests stay the classic neighbourhood or town ones
+    for (var oi = 0; oi < order.length; oi++) { var nq = NEW_REQ[order[oi]](state, C, allOn, cities); if (nq) return nq; }
+    var type = rnd(state) < 0.5 ? 'area' : 'town';
     for (var a2 = 0; a2 < 2; a2++) {   // v99: real towns and districts first
       var tp = a2 ? (type === 'area' ? 'town' : 'area') : type, rp = placeRequest(state, C, tp, allOn, cities);
       if (rp) {
@@ -1095,6 +1123,197 @@
     }
     return null;
   }
+  /* ---------- v104: new kinds of city request ----------
+     poi:     the town's hospital, university, stadium, zoo or theme park (a real landmark 1.5-8 km out) has no stop: a stop within 500 m, joined to the town.
+     airport: an airport you fly from, within 40 km of the town, is not joined to the town on the ground: join them with any ground line (changes fine).
+     border:  a real town of 15,000+ just over the border (8-60 km) asks for a link: a stop within 1 km, joined to the town's network.
+     fresh:   a real city of 100,000+ within 300 km of your network that you have not touched yet asks for a network of its own: 3 stops on working lines within 8 km. */
+  function reqBase(state, C, type, extra) {
+    var R = ensureReq(state), b = rewardBase(state);
+    var days = { poi: 40, airport: 60, border: 75, fresh: 90 }[type], mult = { poi: 1.6, airport: 2.0, border: 2.6, fresh: 3.0 }[type];
+    var r = { id: R.nid++, type: type, city: C.key, town: C.town, cc: C.cc, start: state.day, deadline: state.day + days, reward: round5k(b * mult), jobs: 0 };
+    Object.keys(extra).forEach(function (k) { r[k] = extra[k]; });
+    return r;
+  }
+  // a whole hospital or university, not one building or department of it
+  function goodPoiName(n) { return !!n && n.length <= 50 && n.indexOf('(') < 0 && !/^(departament|department|facult|faculty|aula|edific|building|pabell|pavilh|m[oó]dul|laborat|lab |school of|escuela de|escola de|instituto de investig|centro de investig|research|annex|block|wing|bloco|bloque|residen|library|biblioteca)/i.test(n); }
+  var POI_KINDS = { hospital: 'hospital', university: 'university', stadium: 'stadium', zoo: 'zoo', themepark: 'theme park' };
+  var NEW_REQ = {
+    poi: function (state, C, all, cities) {
+      if (!state.landmarks || !state.landmarks.length) return null;
+      var ms = S.mScale(state, C.stops[0].y), pad = 8000 / ms, x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, cand = [];
+      C.stops.forEach(function (s0) { x0 = Math.min(x0, s0.x); x1 = Math.max(x1, s0.x); y0 = Math.min(y0, s0.y); y1 = Math.max(y1, s0.y); });
+      state.landmarks.forEach(function (l) {
+        if (!POI_KINDS[l.kind] || !goodPoiName(l.name) || l.x < x0 - pad || l.x > x1 + pad || l.y < y0 - pad || l.y > y1 + pad) return;
+        var dC = Infinity; C.stops.forEach(function (s0) { dC = Math.min(dC, distM(state, l, s0)); });
+        if (dC < 1500 || dC > 8000) return;
+        if (nearestDist(state, l, all) < 600) return;
+        if (partOfBigger(state, l, C, all, cities)) return;   // it belongs to a bigger town you serve
+        if (ensureReq(state).active.some(function (q) { return q.lmId === l.id; })) return;
+        cand.push({ l: l, d: dC });
+      });
+      if (!cand.length) return null;
+      var w = { hospital: 4, university: 4, stadium: 1, zoo: 1, themepark: 1 }, pick = pickWeighted(state, cand, function (c) { return w[c.l.kind]; });
+      return reqBase(state, C, 'poi', { spot: { x: pick.l.x, y: pick.l.y }, r: 500, place: pick.l.name, lmId: pick.l.id, lmKind: pick.l.kind, km: Math.round(pick.d / 100) / 10, pop: 0 });
+    },
+    airport: function (state, C0, all, cities) {   // looks at every town you serve, not only the one picked: airports without a ground link are few
+      var sMap = S.stationMap(state), air = {}, ground = netGroups(state, true), R = ensureReq(state);
+      working(state).forEach(function (L) { if (L.vehicles > 0 && S.MODES[L.mode].straight) L.stations.forEach(function (id) { air[id] = 1; }); });
+      var gnd = all.filter(function (s0) { return !air[s0.id]; }), cand = [];
+      Object.keys(air).forEach(function (id) {
+        var a = sMap.get(+id); if (!a) return;
+        if (R.active.some(function (q) { return q.type === 'airport' && q.airId === a.id; })) return;
+        var g = ground(a.id), best = null, bd = Infinity;
+        Object.keys(cities).forEach(function (k) {
+          var C = cities[k]; if (C.stops.length < 2 || R.active.some(function (q) { return q.city === k; })) return;
+          var dC = Infinity, joined = false;
+          C.stops.forEach(function (s0) { if (air[s0.id]) return; dC = Math.min(dC, distM(state, a, s0)); if (g !== null && ground(s0.id) === g) joined = true; });
+          if (joined || dC > 40000) return;
+          if (!best || C.stops.length > best.stops.length || (C.stops.length === best.stops.length && dC < bd)) { best = C; bd = dC; }   // the biggest town near it asks
+        });
+        if (best && !partOfBigger(state, a, best, gnd, cities)) cand.push({ a: a, C: best, d: bd });
+      });
+      if (!cand.length) return null;
+      var pick = pickWeighted(state, cand, function (c) { return Math.sqrt(c.C.stops.length); });
+      return reqBase(state, pick.C, 'airport', { spot: { x: pick.a.x, y: pick.a.y }, r: 1000, place: pick.a.name, airId: pick.a.id, code: pick.a.icao || pick.a.iata || '', km: Math.round(pick.d / 100) / 10, pop: 0 });
+    },
+    border: function (state, C, all, cities) {
+      if (!PLACES || !C.cc) return null;
+      var ms = S.mScale(state, C.stops[0].y), pad = 60000 / ms, x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, cand = [];
+      C.stops.forEach(function (s0) { x0 = Math.min(x0, s0.x); x1 = Math.max(x1, s0.x); y0 = Math.min(y0, s0.y); y1 = Math.max(y1, s0.y); });
+      PLACES.forEach(function (P) {
+        if (P.d || !P.cc || P.cc === C.cc || P.x < x0 - pad || P.x > x1 + pad || P.y < y0 - pad || P.y > y1 + pad) return;
+        var dC = Infinity; C.stops.forEach(function (s0) { dC = Math.min(dC, distM(state, P, s0)); });
+        if (dC < 8000 || dC > 60000) return;
+        if (nearestDist(state, P, all) < 2000) return;
+        cand.push({ P: P, d: dC });
+      });
+      if (!cand.length) return null;
+      var pick = pickWeighted(state, cand, function (c) { return Math.sqrt(c.P.p) * Math.exp(-c.d / 30000); });
+      return reqBase(state, C, 'border', { spot: { x: pick.P.x, y: pick.P.y }, r: 1000, dbName: pick.P.n, ccB: pick.P.cc, pop: pick.P.p, km: Math.round(pick.d / 100) / 10, real: 1 });
+    },
+    fresh: function (state, C, all) {
+      if (!PLACES || !all.length) return null;
+      var x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      all.forEach(function (s0) { x0 = Math.min(x0, s0.x); x1 = Math.max(x1, s0.x); y0 = Math.min(y0, s0.y); y1 = Math.max(y1, s0.y); });
+      var ms = S.mScale(state, (y0 + y1) / 2), pad = 300000 / ms, R = ensureReq(state), cand = [];
+      PLACES.forEach(function (P) {
+        if (P.d || P.p < 100000 || P.x < x0 - pad || P.x > x1 + pad || P.y < y0 - pad || P.y > y1 + pad) return;
+        var d = Infinity; for (var i = 0; i < all.length; i++) { var q = all[i]; var dd = distM(state, P, q); if (dd < d) d = dd; if (d < 15000) return; }
+        if (d > 300000) return;
+        if (R.active.some(function (q) { return q.type === 'fresh' && sameName(q.dbName, P.n); })) return;
+        cand.push({ P: P, d: d });
+      });
+      if (!cand.length) return null;
+      var pick = pickWeighted(state, cand, function (c) { return Math.sqrt(c.P.p) * Math.exp(-c.d / 150000); });
+      var key = pick.P.cc + '|' + pick.P.n;
+      return reqBase(state, { key: key, town: pick.P.n, cc: pick.P.cc }, 'fresh', { spot: { x: pick.P.x, y: pick.P.y }, r: 8000, dbName: pick.P.n, place: pick.P.n, pop: pick.P.p, km: Math.round(pick.d / 1000), need: 3 });
+    }
+  };
+  function freshCount(state, r) {
+    var sMap = S.stationMap(state), seen = {}, n = 0;
+    working(state).forEach(function (L) { if (L.vehicles > 0) L.stations.forEach(function (id) { if (seen[id]) return; seen[id] = 1; var s0 = sMap.get(id); if (s0 && distM(state, s0, r.spot) <= r.r) n++; }); });
+    return n;
+  }
+
+  /* ---------- v104: journeys ----------
+     A chain of 3-4 real cities (60,000+ people, not suburbs of a bigger one, 60-300 km apart, heading the same way) starting from a town you serve, e.g. Biała Podlaska → Lublin
+     → Rzeszów → Kraków. Step by step, join each city to the one before it on the ground (trains, coaches, buses, ferries; changes fine; no flights):
+     a stop within 5 km of the next city reached from stops within 5 km of the last one. No deadline; one journey at a time; you can give it up. */
+  function realTowns(state, T) {
+    var out = {};
+    Object.keys(T.cities).forEach(function (k) {
+      var C0 = T.cities[k], s0 = C0.stops[0], best = null;
+      if (C0.stops.length < 2) return;
+      (PLACE_BY_NAME[normName(C0.town)] || []).forEach(function (P) { if (!P.d && (!best || P.p > best.p) && distM(state, P, s0) < 30000) best = P; });
+      if (best && !best.sat && best.p >= 50000) out[k] = { C: C0, P: best };
+    });
+    return out;
+  }
+  function makeJourney(state) {
+    if (!PLACES) return null;
+    var T = servedTowns(state), RT = realTowns(state, T), keys = Object.keys(RT);
+    if (!keys.length) return null;
+    for (var tries = 0; tries < 10; tries++) {
+      var st = RT[pickWeighted(state, keys, function (k) { return Math.sqrt(RT[k].P.p); })];
+      var chain = [{ n: st.C.town, cc: st.C.cc, x: st.P.x, y: st.P.y, p: st.P.p }], want = 3 + (rnd(state) < 0.5 ? 1 : 0), heading = null;
+      for (var step = 0; step < want; step++) {
+        var cur = chain[chain.length - 1], ms = S.mScale(state, cur.y), pad = 300000 / ms, cand = [];
+        PLACES.forEach(function (P) {
+          if (P.d || P.sat || P.p < 60000 || Math.abs(P.x - cur.x) > pad || Math.abs(P.y - cur.y) > pad) return;
+          var d = distM(state, cur, P); if (d < 60000 || d > 300000) return;
+          if (chain.some(function (c) { return sameName(c.n, P.n) || distM(state, c, P) < 50000; })) return;
+          var hd = Math.atan2(P.y - cur.y, P.x - cur.x);
+          if (heading !== null) { var dh = Math.abs(((hd - heading + 3 * Math.PI) % (2 * Math.PI)) - Math.PI); if (dh > Math.PI / 3) return; }   // keep going the same way (within 60°)
+          if (nearestDist(state, P, T.all) < 5000 && step === want - 1) return;   // the destination is somewhere new
+          cand.push({ P: P, d: d, hd: hd });
+        });
+        if (!cand.length) break;
+        var pick = pickWeighted(state, cand, function (c) { return c.P.p * Math.exp(-c.d / 150000); });
+        heading = pick.hd;
+        chain.push({ n: pick.P.n, cc: pick.P.cc, x: pick.P.x, y: pick.P.y, p: pick.P.p });
+      }
+      if (chain.length < 4) continue;
+      var R = ensureReq(state), J = { id: R.nid++, city: st.C.key, cities: chain, step: 0, start: state.day, done: [], stepReward: round5k(rewardBase(state) * 3), reward: round5k(rewardBase(state) * 8) };
+      while (J.step < chain.length - 1 && journeyStep(state, J, J.step).done) J.step++;   // legs you already have count at once
+      if (J.step >= chain.length - 2) continue;   // nearly all built already: find a better one
+      J.done = []; for (var i = 0; i < J.step; i++) J.done.push(state.day);
+      return J;
+    }
+    return null;
+  }
+  function journeyStep(state, J, i) {
+    var sMap = S.stationMap(state), A = J.cities[i], B = J.cities[i + 1], from = [], to = [];
+    working(state).forEach(function (L) {
+      if (L.vehicles <= 0 || S.MODES[L.mode].straight) return;
+      L.stations.forEach(function (id) {
+        var s0 = sMap.get(id); if (!s0) return;
+        if ((i === 0 ? cityKey(s0) === J.city || distM(state, s0, A) <= 5000 : distM(state, s0, A) <= 5000) && from.indexOf(id) < 0) from.push(id);
+        if (distM(state, s0, B) <= 5000 && to.indexOf(id) < 0) to.push(id);
+      });
+    });
+    if (!to.length) return { done: false, text: 'No ground stop within 5 km of ' + B.n + ' yet' };
+    if (!from.length) return { done: false, text: 'No ground stop within 5 km of ' + A.n };
+    var tm = S.networkTimes(state, from, true), best = Infinity;
+    to.forEach(function (id) { if (tm.has(id)) best = Math.min(best, tm.get(id)); });
+    if (best === Infinity) return { done: false, text: B.n + ' has a stop, but it is not joined to ' + A.n + ' on the ground' };
+    return { done: true, text: 'Joined: ' + Math.floor(best / 60) + ' h ' + Math.round(best % 60) + ' min' };
+  }
+  function checkJourney(state) {
+    var R = ensureReq(state), out = [], J = R.jour;
+    if (J) {
+      while (J.step < J.cities.length - 1 && journeyStep(state, J, J.step).done) {
+        J.done.push(state.day); J.step++;
+        var last = J.step >= J.cities.length - 1;
+        if (!last) { state.balance += J.stepReward; out.push({ type: 'jStep', jour: J, city: J.cities[J.step] }); }
+      }
+      if (J.step >= J.cities.length - 1) {
+        state.balance += J.reward; setMood(state, J.city, 20);
+        R.jdone = (R.jdone || 0) + 1; logJourney(state, J, 'done');
+        R.jour = null; R.nextJour = state.day + 15 + Math.floor(rnd(state) * 10);
+        out.push({ type: 'jDone', jour: J });
+      }
+    }
+    if (R.nextJour === undefined) R.nextJour = state.day + 3;
+    if (!R.jour && PLACES && state.day >= R.nextJour) {
+      var nj = makeJourney(state);
+      if (nj) { R.jour = nj; out.push({ type: 'jNew', jour: nj }); }
+      else R.nextJour = state.day + 10;
+    }
+    return out;
+  }
+  function logJourney(state, J, result) {
+    var R = ensureReq(state); R.jhist = R.jhist || [];
+    R.jhist.unshift({ id: J.id, names: J.cities.map(function (c) { return c.n; }), cc: J.cities[0].cc, start: J.start, day: state.day, result: result, legs: J.step });
+    if (R.jhist.length > 30) R.jhist.length = 30;
+  }
+  function abandonJourney(state) {
+    var R = ensureReq(state), J = R.jour; if (!J) return null;
+    logJourney(state, J, 'abandoned'); R.jour = null; R.nextJour = state.day + 10;
+    return J;
+  }
+  function journeyName(J) { return 'Journey to ' + J.cities[J.cities.length - 1].n; }
+
   // v95: the spot is closer to another town you serve that is bigger than the one asking (Paris's 20th arrondissement for Palaiseau)
   function partOfBigger(state, p, C, all, cities) {
     var best = null, bd = Infinity;
@@ -1121,15 +1340,15 @@
   }
   function reqCityGroups(state, r, groups) {
     // v100: the town's network = its stops away from the request (new stops at the marker often get the same town name, e.g. La Giustiniana is in Rome)
-    var awayM = r.type === 'area' ? 800 : 2000, cityGroups = {};
+    var awayM = r.type === 'area' || r.type === 'poi' ? 800 : 2000, cityGroups = {};
     state.stations.forEach(function (s0) { if (cityKey(s0) === r.city && distM(state, s0, r.spot) > awayM) { var g = groups(s0.id); if (g !== null) cityGroups[g] = 1; } });
     return cityGroups;
   }
   /* v102: the stop nearest the marker that already counts as the town's network (any stop joined to it, whatever its own town:
      Aéroport CDG is in Tremblay-en-France but joined to Paris by RER B). The map's "nearest" ring used to look at stops named after the town only. */
   function reqNearest(state, r, groups) {
-    if (r.type === 'link') return null;
-    groups = groups || netGroups(state);
+    if (r.type === 'link' || r.type === 'fresh') return null;
+    groups = r.type === 'airport' ? netGroups(state, true) : groups || netGroups(state);   // v104: an airport must be joined on the ground
     var cityGroups = reqCityGroups(state, r, groups), sMap = S.stationMap(state), best = null, bd = Infinity;
     working(state).forEach(function (L) {
       L.stations.forEach(function (id) {
@@ -1142,12 +1361,14 @@
   }
   function reqProgress(state, r, groups) {
     if (r.type === 'link') return linkProgress(state, r);
+    if (r.type === 'fresh') { var nf = freshCount(state, r); return nf >= r.need ? { done: true, text: r.town + ' has its first lines' } : { done: false, text: nf + ' of ' + r.need + ' stops within ' + Math.round(r.r / 1000) + ' km' }; }
     var sMap = S.stationMap(state), near = [];
-    groups = groups || netGroups(state);
+    groups = r.type === 'airport' ? netGroups(state, true) : groups || netGroups(state);
     var cityGroups = reqCityGroups(state, r, groups);
     working(state).forEach(function (L) { L.stations.forEach(function (id) { var s0 = sMap.get(id); if (s0 && distM(state, s0, r.spot) <= r.r && near.indexOf(s0) < 0) near.push(s0); }); });
-    if (!near.length) return { done: false, text: 'No stop near the marker yet' };
+    if (!near.length) return { done: false, text: r.type === 'airport' ? 'The airport stop is gone' : 'No stop near the marker yet' };
     var ok = near.some(function (s0) { return cityGroups[groups(s0.id)]; });
+    if (r.type === 'airport') return ok ? { done: true, text: 'Joined to ' + r.town + ' on the ground' } : { done: false, text: 'Not joined to ' + r.town + ' on the ground yet' };
     return ok ? { done: true, text: 'Connected to ' + r.town } : { done: false, text: 'There is a stop, but it is not joined to ' + r.town + '\'s network yet' };
   }
   function checkRequests(state) {
@@ -1162,7 +1383,7 @@
         Object.keys(on0).forEach(function (id) { var s0 = sMap0.get(+id); if (!s0) return; all0.push(s0); var k = cityKey(s0); if (k) (cities0[k] = cities0[k] || { key: k, stops: [] }).stops.push(s0); });
         if (cities0[r.city] && partOfBigger(state, r.spot, cities0[r.city], all0, cities0)) { logReq(state, r, 'withdrawn'); out.push({ type: 'reqWithdrawn', req: r }); return; }
       }
-      if (p.done) { state.balance += r.reward; setMood(state, r.city, r.type === 'link' ? 20 : 15); if (r.type === 'link' && r.place && r.ccB) setMood(state, r.ccB + '|' + r.place, 20); R.done++; logReq(state, r, 'done'); out.push({ type: 'reqDone', req: r }); return; }
+      if (p.done) { state.balance += r.reward; setMood(state, r.city, r.type === 'link' ? 20 : 15); if ((r.type === 'link' || r.type === 'border') && r.place && r.ccB) setMood(state, r.ccB + '|' + r.place, 20); R.done++; logReq(state, r, 'done'); out.push({ type: 'reqDone', req: r }); return; }
       if (state.day > r.deadline) { setMood(state, r.city, -10); R.missed++; logReq(state, r, 'missed'); out.push({ type: 'reqMissed', req: r }); return; }
       keep.push(r);
     });
@@ -1178,7 +1399,7 @@
       if (nr) { R.active.push(nr); out.push({ type: 'reqNew', req: nr }); R.next = state.day + 12 + Math.floor(rnd(state) * 10); }
       else R.next = state.day + 5;
     }
-    return out;
+    return out.concat(checkJourney(state));
   }
   function declineRequest(state, id) {
     var R = ensureReq(state), r = R.active.filter(function (q) { return q.id === id; })[0];
@@ -1194,7 +1415,7 @@
 
   var api = {
     ensure: ensureGoals, check: function (s) { return check(s); }, achList: achList, ACH_GROUPS: GROUPS, checkAch: checkAch, skip: skip, progress: progress, metrics: metrics, fx: fx, seasonOf: seasonOf, SEASONS: SEASONS,
-    activeEvents: activeEvents, ensureReq: ensureReq, reqProgress: reqProgress, reqNearest: reqNearest, SPOT_M: SPOT_M, netGroups: netGroups, setPlaces: setPlaces, makeLink: makeLink, declineRequest: declineRequest, moodOf: moodOf, makeRequest: makeRequest, checkRequests: checkRequests, spawnEvent: spawnEvent, EVENT_TYPES: EVENT_TYPES, GOAL_TYPES: Object.keys(MAKERS), makeGoal: function (state, key) { return makeGoal(state, key, metrics(state)); }, YEAR: YEAR
+    activeEvents: activeEvents, ensureReq: ensureReq, reqProgress: reqProgress, reqNearest: reqNearest, SPOT_M: SPOT_M, journeyStep: journeyStep, journeyName: journeyName, abandonJourney: abandonJourney, makeJourney: makeJourney, checkJourney: checkJourney, POI_KINDS: POI_KINDS, netGroups: netGroups, setPlaces: setPlaces, makeLink: makeLink, declineRequest: declineRequest, moodOf: moodOf, makeRequest: makeRequest, checkRequests: checkRequests, spawnEvent: spawnEvent, EVENT_TYPES: EVENT_TYPES, GOAL_TYPES: Object.keys(MAKERS), makeGoal: function (state, key) { return makeGoal(state, key, metrics(state)); }, YEAR: YEAR
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TGGoals = api;
