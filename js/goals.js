@@ -37,6 +37,7 @@
     var p = Math.pow(10, Math.floor(Math.log10(v)) - 2);
     return Math.ceil(v / p) * p;
   }
+  var SPOT_M = 1000;                                  // v103: "Serve the marked busy area" counts a stop within 1 km (was 400 m)
   var RETIRE_DAYS = 90;                               // v102: a goal without a deadline that is still open after this many days makes way for a new one
   function niceRound(v) {                             // 2 significant digits
     if (v < 10) return Math.max(1, Math.round(v));
@@ -444,7 +445,7 @@
         var near = false, covered = false;
         for (var i = 0; i < reach.length; i++) {
           var d = Math.hypot(b.x - reach[i].x, b.y - reach[i].y) * S.mScale(state, b.y);
-          if (d < 700) { covered = true; break; }
+          if (d < SPOT_M + 300) { covered = true; break; }   // v103: was 700 m; no busy area that a stop already reaches
           if (d < 50000) near = true;   // v57: 50 km (was 12 km)
         }
         if (!covered && near) best.push({ b: b, w: w });
@@ -453,7 +454,7 @@
       best.sort(function (a, c) { return c.w - a.w; });
       var top = best.slice(0, Math.min(12, best.length));
       var c = top[Math.floor(rnd(state) * top.length) % top.length];
-      return { kind: 'contract', title: 'Serve the marked busy area', desc: 'Put a stop on a working line within 400 m of the marker. About ' + num(c.b.pop) + ' people live and ' + num(c.b.jobs) + ' jobs are right there.',
+      return { kind: 'contract', title: 'Serve the marked busy area', desc: 'Put a stop on a working line within 1 km of the marker. About ' + num(c.b.pop) + ' people live and ' + num(c.b.jobs) + ' jobs are right there.',
         spot: { x: c.b.x, y: c.b.y }, target: 1, days: 25, reward: round5k(base * 1.3) };
     },
     ridersoon: function (state, m, base) {
@@ -699,7 +700,8 @@
       case 'landmark':
       case 'spot': {
         var sMap = S.stationMap(state), hit = false;
-        working(state).forEach(function (L) { L.stations.forEach(function (id) { var s = sMap.get(id); if (s && distM(state, s, g.spot) <= 400) hit = true; }); });
+        var reachM = g.key === 'spot' ? SPOT_M : 400;   // v103: busy areas 1 km (was 400 m), landmarks stay 400 m
+        working(state).forEach(function (L) { L.stations.forEach(function (id) { var s = sMap.get(id); if (s && distM(state, s, g.spot) <= reachM) hit = true; }); });
         f = hit ? 1 : 0; text = hit ? 'Served' : 'No stop near the marker yet'; break;
       }
       case 'busonly':
@@ -812,7 +814,8 @@
     var G = ensureGoals(state), out = [], m = metrics(state);
     var keep = [];
     G.active.forEach(function (g) {
-      if (!MAKERS[g.key]) return;   // a goal type that no longer exists (for example the old "no crowding"): dropped without penalty
+      if (!MAKERS[g.key]) return;
+      if (g.key === 'spot' && g.desc) g.desc = g.desc.replace('within 400 m', 'within 1 km');   // v103: busy areas made before 1 km   // a goal type that no longer exists (for example the old "no crowding"): dropped without penalty
       var p = progress(state, g, m);
       if (p.done) {
         state.balance += g.reward;
@@ -1191,7 +1194,7 @@
 
   var api = {
     ensure: ensureGoals, check: function (s) { return check(s); }, achList: achList, ACH_GROUPS: GROUPS, checkAch: checkAch, skip: skip, progress: progress, metrics: metrics, fx: fx, seasonOf: seasonOf, SEASONS: SEASONS,
-    activeEvents: activeEvents, ensureReq: ensureReq, reqProgress: reqProgress, reqNearest: reqNearest, netGroups: netGroups, setPlaces: setPlaces, makeLink: makeLink, declineRequest: declineRequest, moodOf: moodOf, makeRequest: makeRequest, checkRequests: checkRequests, spawnEvent: spawnEvent, EVENT_TYPES: EVENT_TYPES, GOAL_TYPES: Object.keys(MAKERS), makeGoal: function (state, key) { return makeGoal(state, key, metrics(state)); }, YEAR: YEAR
+    activeEvents: activeEvents, ensureReq: ensureReq, reqProgress: reqProgress, reqNearest: reqNearest, SPOT_M: SPOT_M, netGroups: netGroups, setPlaces: setPlaces, makeLink: makeLink, declineRequest: declineRequest, moodOf: moodOf, makeRequest: makeRequest, checkRequests: checkRequests, spawnEvent: spawnEvent, EVENT_TYPES: EVENT_TYPES, GOAL_TYPES: Object.keys(MAKERS), makeGoal: function (state, key) { return makeGoal(state, key, metrics(state)); }, YEAR: YEAR
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TGGoals = api;
