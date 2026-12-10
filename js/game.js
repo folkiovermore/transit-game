@@ -620,7 +620,8 @@
   var realQ = [], realBusy = false;
   function queueReal(id, mode, manual) {
     if (!manual && !ui.view.snap && manual !== 'code') return;
-    realQ.push({ id: id, mode: mode, manual: manual === true, codeOnly: manual === 'code' });
+    var job = { id: id, mode: mode, manual: manual === true, codeOnly: manual === 'code' };
+    if (job.codeOnly) realQ.unshift(job); else realQ.push(job);   // v86: an airport code is a tiny lookup, so it goes first
     pumpReal();
   }
   function modeOfStation(id) {
@@ -638,7 +639,10 @@
     if (job.manual) toast('Looking for a real stop near ' + s.name + '…', 2500);
     fetchOverpass(TGOsm.stopQuery(job.mode, ll.lat, ll.lng), 30000, null, { s: ll.lat - dLat, n: ll.lat + dLat, w: ll.lng - dLng, e: ll.lng + dLng })
       .then(function (json) { if (st === state) applyReal(st, s, job, TGOsm.pickStop(job.mode, json && json.elements, ll.lat, ll.lng)); })
-      .catch(function (e) { if (job.manual) toast('Could not look up real stops right now (' + ((e && e.message) || 'no answer') + '). Try again in a bit.', 4500); })
+      .catch(function (e) {
+        if (job.manual) toast('Could not look up real stops right now (' + ((e && e.message) || 'no answer') + '). Try again in a bit.', 4500);
+        if (job.codeOnly) setTimeout(function () { delete autoAsked[job.id + 'plane']; updateAutoNames(); }, 60000);   // v86: servers busy: ask again in a minute
+      })
       .then(function () { setTimeout(function () { realBusy = false; pumpReal(); }, 700); });
   }
   /* A stop may move onto the real one only if it stays clear of other stops and keeps the minimum spacing on its lines. */
@@ -657,9 +661,10 @@
   }
   function applyReal(st, s, job, r, silent) {
     if (job.codeOnly) {   // v84: only the airport code was wanted, for an automatic line name
-      s.icao = (r && r.icao) || ''; scheduleSave(); updateAutoNames(); return { named: false, moved: false };
+      s.icao = (r && r.icao) || ''; if (r && r.iata) s.iata = r.iata; scheduleSave(); updateAutoNames(); return { named: false, moved: false };
     }
     if (r && r.icao) s.icao = r.icao;
+    if (r && r.iata) s.iata = r.iata;
     if (!r) {
       if (job.manual) toast('No real stop found near ' + s.name, 3500);
       else if (job.mode === 'ferry' && !silent) checkWater(st, s);
@@ -1008,7 +1013,7 @@
     var sm = S.stationMap(state), loop = S.isLoop(L), a = sm.get(L.stations[0]), b = sm.get(L.stations[loop ? n - 2 : n - 1]);
     if (!a || !b) return null;
     var tag = '[' + (MODE_TAG[L.mode] || L.mode.toUpperCase()) + '] ', ta = a.town || '', tb = b.town || '', nm;
-    if (L.mode === 'plane') nm = (a.icao || shortName(ta || a.name)) + ' - ' + (b.icao || shortName(tb || b.name));
+    if (L.mode === 'plane') nm = (a.icao || a.iata || shortName(ta || a.name)) + ' - ' + (b.icao || b.iata || shortName(tb || b.name));
     else if (loop) nm = (ta || shortName(a.name)) + ' loop';
     else if (ta && tb && ta !== tb) nm = ta + ' - ' + tb;
     else {
@@ -1029,7 +1034,7 @@
       ends.forEach(function (id) {   // fetch what the name needs: the town (Nominatim) and, for planes, the airport code (OpenStreetMap)
         var s0 = sm.get(id); if (!s0 || autoAsked[id + L.mode]) return;
         if (s0.town === undefined) { autoAsked[id + L.mode] = 1; queueName(id); }
-        if (L.mode === 'plane' && s0.icao === undefined && state.source === 'osm') { autoAsked[id + L.mode] = 1; queueReal(id, 'plane', 'code'); }
+        if (L.mode === 'plane' && !s0.icao && state.source === 'osm') { autoAsked[id + L.mode] = 1; queueReal(id, 'plane', 'code'); }   // v86: also asks again (once a session) when an earlier lookup found no code
       });
       var nm = autoLineName(L);
       if (nm && nm !== L.name) { L.name = nm; L.autoNamed = true; changed = true; }
@@ -1115,7 +1120,7 @@
     var where = lmk ? TGOsm.LANDMARK[lmk.kind].icon + ' ' + esc(lmk.name) : (T.kind === 'long' ? (B.town ? esc(B.town) : 'near ' + esc(B.name)) : 'work near ' + esc(B.name));
     var h = head('One passenger', (T.kind === 'long' ? 'Long trip' : 'Everyday trip') + ' · ' + fmtMin(T.total) + ' door to door · ' + fmtDist(T.straightKm * 1000) + ' as the crow flies');
     var rows = [];
-    rows.push('<li><span class="tico home">⌂</span><div><b>Lives near ' + esc(A.name) + '</b><br><span class="muted small">one of ' + num(T.home.pop) + ' people in this block</span></div></li>');
+    rows.push('<li><span class="tico home">⌂</span><div><b>' + (T.walkIn > 2000 ? 'Lives ' + fmtDist(T.walkIn) + ' from ' + esc(A.name) : 'Lives near ' + esc(A.name)) + '</b><br>' + (T.airHome && !T.legs.length ? '' : '') + (T.airHome ? '<span class="muted small">no other stop of yours is closer to them</span><br>' : '') + '<span class="muted small">one of ' + num(T.home.pop) + ' people in this block</span></div></li>');
     rows.push('<li><span class="tico walk">' + (T.walkIn > 2000 ? '🚕' : '🚶') + '</span><div>' + (T.walkIn > 2000 ? 'Gets a lift or a taxi ' + fmtDist(T.walkIn) : 'Walks ' + fmtDist(T.walkIn)) + ' to <b>' + esc(A.name) + '</b> <span class="muted small">' + fmtMin(T.inMin) + ', then waits about ' + T.wait + ' min</span></div></li>');
     var ci = 0;
     T.legs.forEach(function (lg, i) {

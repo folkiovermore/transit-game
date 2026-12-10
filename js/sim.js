@@ -956,16 +956,26 @@
     }
     var nearG = gridOf(ground), nearA = gridOf(all);
     var onlyAir = !ground.some(function (R) { return R.id === sid; });
-    var homeOf = onlyAir ? nearA : nearG;
-    var ent = (onlyAir ? all : ground).find(function (R) { return R.id === sid; });
     // where they live
     var homes = [], hw = 0;
-    state.blocks.forEach(function (b) {
-      if (!(b.pop > 0) || Math.abs(b.x - S0.x) > ent.r || Math.abs(b.y - S0.y) > ent.r) return;
-      if (homeOf(b) !== sid) return;
-      homes.push(b); hw += b.pop;
-    });
-    if (!homes.length) return { ok: false, msg: 'Nobody lives near this stop yet (no homes loaded here, or another stop is closer for all of them).' };
+    function findHomes(useAir) {
+      var homeOf = useAir ? nearA : nearG, ent = (useAir ? all : ground).find(function (R) { return R.id === sid; });
+      homes = []; hw = 0; if (!ent) return;
+      state.blocks.forEach(function (b) {
+        if (!(b.pop > 0) || Math.abs(b.x - S0.x) > ent.r || Math.abs(b.y - S0.y) > ent.r) return;
+        if (homeOf(b) !== sid) return;
+        homes.push(b); hw += b.pop;
+      });
+    }
+    var airHome = onlyAir;
+    findHomes(onlyAir);
+    // v87: an airport with a ground line (Heathrow with the Piccadilly line) often has no homes of its own on the ground: the stops around it
+    // are closer for everyone. For flights, though, people come from all over its 25 km reach, so follow one of them on a long trip.
+    if (!homes.length && !onlyAir && lines.some(function (L) { return MODES[L.mode].straight && L.stations.indexOf(sid) >= 0; })) {
+      findHomes(true);
+      if (homes.length) { airHome = true; if (kind === 'local') return { ok: false, msg: 'Nobody lives closer to this stop than to another one, so no everyday trips start here. Try Long trip: people fly from here.' }; kind = 'long'; }
+    }
+    if (!homes.length) return { ok: false, msg: S0 && lines.some(function (L) { return MODES[L.mode].straight && L.stations.indexOf(sid) >= 0; }) ? 'Nobody\'s nearest stop is this one yet: everyone around it is closer to another stop.' : 'Nobody lives closer to this stop than to another one (or no homes are loaded here yet). Try a stop next door.' };
     var t = r() * hw, home = homes[homes.length - 1];
     for (var hi = 0; hi < homes.length; hi++) { t -= homes[hi].pop; if (t <= 0) { home = homes[hi]; break; } }
 
@@ -1063,7 +1073,7 @@
     // more than 2 km from the stop (an airport's 25 km reach) they do not walk: a lift, a taxi or local transport, about 25 km/h
     function accessMin(m) { return m > 2000 ? 5 + m / 416 : m / BAL.walkSpeed; }
     var total = accessMin(walkIn) + dist[best.get(to)] + accessMin(walkOut);
-    return { ok: true, kind: destKind, home: { x: home.x, y: home.y, pop: home.pop }, dest: { x: dest.x, y: dest.y, jobs: dest.jobs, lm: dest.lm },
+    return { ok: true, kind: destKind, airHome: airHome, home: { x: home.x, y: home.y, pop: home.pop }, dest: { x: dest.x, y: dest.y, jobs: dest.jobs, lm: dest.lm },
       from: sid, to: to, walkIn: walkIn, walkOut: walkOut, inMin: accessMin(walkIn), outMin: accessMin(walkOut), wait: BAL.waitMin, legs: legs, changes: changes, total: total, straightKm: distM(home, dest) / 1000 };
   }
 

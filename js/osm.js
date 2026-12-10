@@ -197,7 +197,7 @@
     (els || []).forEach(function (e) {
       var la = e.lat !== undefined ? e.lat : e.center && e.center.lat, lo = e.lon !== undefined ? e.lon : e.center && e.center.lon;
       if (la === undefined || !e.tags || !e.tags.name) return;
-      var d = Math.hypot((la - lat) * 111320, (lo - lng) * 111320 * Math.cos(lat * Math.PI / 180)), r = rank(e.tags);
+      var d = Math.hypot((la - lat) * 111320, (lo - lng) * 111320 * Math.cos(lat * Math.PI / 180)), r = rank(e.tags) + (mode === 'plane' && !e.tags.icao ? 0.5 : 0);   // v86: an airport with an ICAO code wins over a nearby airfield without one
       if (!best || r < best.r || (r === best.r && d < best.d)) best = { name: e.tags['name:en'] && mode === 'plane' ? e.tags['name:en'] : e.tags.name, lat: la, lng: lo, d: d, r: r, icao: e.tags.icao || '', iata: e.tags.iata || '' };
     });
     return best;
