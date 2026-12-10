@@ -1080,6 +1080,37 @@
       from: sid, to: to, walkIn: walkIn, walkOut: walkOut, inMin: accessMin(walkIn), outMin: accessMin(walkOut), wait: BAL.waitMin, legs: legs, changes: changes, total: total, straightKm: distM(home, dest) / 1000 };
   }
 
+  /* v99: quickest time in minutes from any of fromIds to every station, over working lines (no flights when groundOnly),
+     with the same ride times, waits, changes and walking interchanges as the rest of the game. Returns a Map station id -> minutes. */
+  function networkTimes(state, fromIds, groundOnly) {
+    var sMap = stationMap(state), fx = getFx(state);
+    var lines = state.lines.filter(function (L) { return L.stations.length >= 2 && L.vehicles > 0 && !fx.strike[L.id] && !(groundOnly && MODES[L.mode].straight); });
+    var nodes = [], idx = new Map(), at = new Map(), adj = [];
+    function node(s, l) { var k = s + '|' + l; if (!idx.has(k)) { idx.set(k, nodes.length); nodes.push(s); adj.push([]); if (!at.has(s)) at.set(s, []); at.get(s).push(nodes.length - 1); } return idx.get(k); }
+    lines.forEach(function (L) {
+      var m = MODES[L.mode];
+      for (var j = 0; j < L.stations.length - 1; j++) {
+        var a = sMap.get(L.stations[j]), b = sMap.get(L.stations[j + 1]); if (!a || !b) continue;
+        var w = edgeM(state, a, b, m.straight) / 1000 / m.speed * 60 + m.dwellMin + (m.boardMin || 0);
+        var na = node(a.id, L.id), nb = node(b.id, L.id); adj[na].push([nb, w]); adj[nb].push([na, w]);
+      }
+    });
+    at.forEach(function (list) { list.forEach(function (x) { list.forEach(function (y) { if (x !== y) adj[x].push([y, BAL.transferMin]); }); }); });
+    walkLinks(state, sMap, lines).forEach(function (wl) {
+      var w = BAL.transferMin + wl.m / BAL.walkSpeed;
+      (at.get(wl.a) || []).forEach(function (x) { (at.get(wl.b) || []).forEach(function (y) { adj[x].push([y, w]); adj[y].push([x, w]); }); });
+    });
+    var n = nodes.length, dist = new Float64Array(n).fill(Infinity), heap = [];
+    function push(i, d) { heap.push([d, i]); var k = heap.length - 1; while (k > 0) { var p = (k - 1) >> 1; if (heap[p][0] <= heap[k][0]) break; var t = heap[p]; heap[p] = heap[k]; heap[k] = t; k = p; } }
+    function pop() { var top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; var k = 0; for (;;) { var l = 2 * k + 1, r = l + 1, m = k; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === k) break; var t = heap[m]; heap[m] = heap[k]; heap[k] = t; k = m; } } return top; }
+    fromIds.forEach(function (id) { (at.get(id) || []).forEach(function (i) { if (dist[i] > BAL.waitMin) { dist[i] = BAL.waitMin; push(i, BAL.waitMin); } }); });
+    while (heap.length) { var it = pop(), u = it[1]; if (it[0] > dist[u]) continue; adj[u].forEach(function (e) { var nd = dist[u] + e[1]; if (nd < dist[e[0]]) { dist[e[0]] = nd; push(e[0], nd); } }); }
+    var out = new Map();
+    for (var q = 0; q < n; q++) if (dist[q] < Infinity) { var sid = nodes[q]; if (!out.has(sid) || dist[q] < out.get(sid)) out.set(sid, dist[q]); }
+    fromIds.forEach(function (id) { if (at.has(id)) out.set(id, 0); });
+    return out;
+  }
+
   function deleteLine(state, lineId) {
     var line = lineById(state, lineId);
     if (!line) return { ok: false };
@@ -1112,7 +1143,7 @@
     undoLastStop: undoLastStop, insertStopInLine: insertStopInLine, removeStopFromLine: removeStopFromLine, setVehicles: setVehicles, setVehicleCount: setVehicleCount, deleteLine: deleteLine, reverseLine: reverseLine,
     toggleFlip: toggleFlip, lineById: lineById, stationMap: stationMap, edgeLenPx: edgeLenPx, edgeLenFor: edgeLenFor,
     TIERS: TIERS, tierOf: tierOf, baseTier: baseTier, vehCap: vehCap, vehPrice: vehPrice, vehDay: vehDay, setTier: setTier, tierSwitchCost: tierSwitchCost,
-    createBranch: createBranch, samplePassenger: samplePassenger, sharedWithParent: sharedWithParent, fixLineColor: fixLineColor, isLoop: isLoop, stopCount: stopCount, openLoop: openLoop, walkLinks: walkLinks,
+    createBranch: createBranch, samplePassenger: samplePassenger, networkTimes: networkTimes, sharedWithParent: sharedWithParent, fixLineColor: fixLineColor, isLoop: isLoop, stopCount: stopCount, openLoop: openLoop, walkLinks: walkLinks,
     lineLenPx: lineLenPx, roundTripHours: roundTripHours, peakCapacity: peakCapacity, stopCost: stopCost,
     fmtMoney: fmtMoney, reachList: reachList, setHooks: function (h) { HOOKS = h || {}; }, getFx: getFx
   };

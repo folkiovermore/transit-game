@@ -203,7 +203,7 @@
       ctx.beginPath(); ctx.arc(p.x, p.y, rr * pulse, 0, 6.283); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
       ctx.fillStyle = '#B07CFF'; ctx.beginPath(); ctx.arc(p.x, p.y, 5, 0, 6.283); ctx.fill();
       ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'center';
-      var lbl = '🏛 ' + (r.place || 'Request') + ' → ' + r.town;
+      var lbl = '🏛 ' + (r.place || r.dbName || 'Request') + (r.type === 'link' ? ' ↔ ' : ' → ') + r.town + (r.type === 'link' ? (r.ground ? ' (ground only)' : ' (any way)') : '');
       ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(20,21,23,0.85)'; ctx.strokeText(lbl, p.x, p.y - rr * pulse - 6); ctx.fillStyle = '#CDB2FF'; ctx.fillText(lbl, p.x, p.y - rr * pulse - 6);
       ctx.textAlign = 'left';
     });
@@ -861,12 +861,14 @@
       if (!rq) return pumpNames();
       nameBusy = true;
       var rl = map.unproject(L.point(centerPx.x + rq.spot.x, centerPx.y + rq.spot.y), Z);
-      fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&addressdetails=1&lat=' + rl.lat.toFixed(6) + '&lon=' + rl.lng.toFixed(6))
+      fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=' + (rq.real && rq.type !== 'area' ? 10 : 14) + '&addressdetails=1&lat=' + rl.lat.toFixed(6) + '&lon=' + rl.lng.toFixed(6))
         .then(function (r) { if (!r.ok) throw new Error('bad status'); return r.json(); })
         .then(function (j) {
           var a = (j && j.address) || {};
-          var pl = rq.type === 'area' ? (a.suburb || a.neighbourhood || a.quarter || a.city_district || a.village || a.town || a.hamlet) : (a.village || a.town || a.suburb || a.hamlet || a.city || a.municipality);
-          rq.place = pl && pl !== rq.town ? pl : (a.suburb || a.neighbourhood || a.village || a.town || '');
+          var pl = rq.type === 'area' ? (a.suburb || a.neighbourhood || a.quarter || a.city_district || a.village || a.town || a.hamlet)
+            : rq.real ? (a.city || a.town || a.village || a.municipality || a.hamlet) : (a.village || a.town || a.suburb || a.hamlet || a.city || a.municipality);
+          rq.place = pl && pl !== rq.town ? pl : (rq.dbName || a.suburb || a.neighbourhood || a.village || a.town || '');
+          if (a.country_code) rq.ccB = a.country_code.toUpperCase();
           scheduleSave(); if (ui.sheet === 'goals') renderSheet();
         })
         .catch(function () { rq.asked = 0; })
@@ -990,7 +992,7 @@
       else if (ev.type === 'goalExpired') toast('Contract ran out: ' + ev.goal.title, 4200);
       else if (ev.type === 'event') toast((ev.event.good ? 'Good news: ' : 'Trouble: ') + ev.event.title, 5200);
       else if (ev.type === 'eventEnd') toast('Over: ' + ev.event.title, 3000);
-      else if (ev.type === 'reqNew') { pumpReqNames(); toast('🏛 New request from ' + ev.req.town + ': ' + (ev.req.type === 'area' ? 'a neighbourhood wants a stop' : 'a town nearby wants a link') + '. See Goals › Requests.', 5200); }
+      else if (ev.type === 'reqNew') { pumpReqNames(); toast('🏛 New request from ' + ev.req.town + ': ' + (ev.req.type === 'link' ? 'a big contract to ' + (ev.req.dbName || 'a city far away') + ', ' + ev.req.km + ' km' : ev.req.type === 'area' ? 'a neighbourhood wants a stop' : 'a town nearby wants a link') + '. See Goals › Requests.', 5200); }
       else if (ev.type === 'reqDone') toast('🏛 ' + ev.req.town + ' is pleased: ' + (ev.req.place || 'the request') + ' is connected. +' + fmt(ev.req.reward), 5200);
       else if (ev.type === 'reqWithdrawn') toast('🏛 ' + ev.req.town + ' withdrew its request for ' + (ev.req.place || 'a link') + ': it is part of a bigger city. No mood lost.', 5200);
       else if (ev.type === 'reqMissed') toast('🏛 ' + ev.req.town + ' is disappointed: ' + (ev.req.place || 'the request') + ' was not connected in time', 5200);
@@ -1732,11 +1734,30 @@
     return h;
   }
 
+  /* ---------- v99: real places (GeoNames, towns of 15,000+) for city requests ---------- */
+  var placesRaw = null;
+  function loadPlaces() {
+    if (!window.TGGoals || !TGGoals.setPlaces || !state || state.source !== 'osm') return;
+    var use = function (raw) {
+      placesRaw = raw;
+      var list = raw.map(function (a) { var p = map.project(L.latLng(a[2], a[3]), Z); return { n: a[0], cc: a[1], x: p.x - centerPx.x, y: p.y - centerPx.y, p: a[4], d: a[5] ? 1 : 0 }; });
+      TGGoals.setPlaces(list);
+    };
+    if (placesRaw) return use(placesRaw);
+    fetch('data/cities.json').then(function (r) { if (!r.ok) throw new Error('no places'); return r.json(); }).then(use).catch(function () { /* requests fall back to homes and jobs */ });
+  }
+
   /* ---------- v93: city requests ---------- */
   function moodFace(v) { return v >= 70 ? '😀' : v >= 50 ? '🙂' : v >= 30 ? '😐' : '😠'; }
-  function reqTitle(r) { var pl = r.place ? esc(r.place) : (r.type === 'area' ? 'a neighbourhood' : 'a town nearby'); return r.type === 'area' ? 'A stop for ' + pl : 'Connect ' + pl + ' to ' + esc(r.town); }
+  function reqTitle(r) {
+    var pl = esc(r.place || r.dbName || (r.type === 'area' ? 'a neighbourhood' : 'a town nearby'));
+    if (r.type === 'link') return 'Big contract: ' + esc(r.town) + ' ↔ ' + pl;
+    return r.type === 'area' ? 'A stop for ' + pl : 'Connect ' + pl + ' to ' + esc(r.town);
+  }
   function reqDesc(r) {
-    var pl = r.place ? esc(r.place) : 'This place';
+    var pl = esc(r.place || r.dbName || 'This place');
+    if (r.type === 'link') return 'Join ' + esc(r.town) + ' to ' + pl + ' (' + num(r.pop) + ' people, ' + num(r.km) + ' km away). ' + (r.ground ? '<b>Ground only</b>: trains, coaches, buses or ferries, no flights.' : '<b>Any way</b>, flights included.') +
+      (r.limit ? ' The quickest trip, stop to stop, must take <b>' + Math.round(r.limit / 60 * 10) / 10 + ' h or less</b>.' : '') + ' Needs a stop within 5 km of ' + pl + (r.ground ? '' : ' (or an airport within 25 km)') + ' joined to ' + esc(r.town) + '\'s network; changes are fine. Both towns\' moods +20.';
     return r.type === 'area' ? pl + ', ' + r.km + ' km from ' + esc(r.town) + '\'s nearest stop, has no stop: ' + num(r.pop) + ' people live and ' + num(r.jobs) + ' work there. Put a stop within 500 m of the marker, joined to ' + esc(r.town) + '\'s network.'
       : pl + ' (' + num(r.pop) + ' people, ' + r.km + ' km out) wants a link into ' + esc(r.town) + '. Put a stop within 1 km of the marker, on a line joined to ' + esc(r.town) + '\'s network (a shared stop or a short walk counts).';
   }
@@ -1758,7 +1779,7 @@
     if (!list.length) return '';
     var icon = { done: '✅', missed: '❌', declined: '➖', withdrawn: '↩️' };
     var h = '<div class="muted small" style="margin-top:8px"><b>Past requests</b></div><div class="reqhist">' + list.slice(0, max).map(function (r) {
-      var what = r.type === 'area' ? 'A stop for ' + esc(r.place || 'a neighbourhood') : esc(r.place || 'A town nearby') + ' → ' + esc(r.town);
+      var what = r.type === 'link' ? esc(r.town) + ' ↔ ' + esc(r.place || r.dbName || 'a city') + ' <span class="muted small">(' + r.km + ' km, ' + (r.ground ? 'ground' : 'any way') + ')</span>' : r.type === 'area' ? 'A stop for ' + esc(r.place || r.dbName || 'a neighbourhood') : esc(r.place || r.dbName || 'A town nearby') + ' → ' + esc(r.town);
       return '<div class="reqrow"><span>' + icon[r.result] + '</span><span class="cname"><b>' + what + '</b><span class="muted small">' + flagOf(r.cc) + ' ' + esc(r.town) + ' · ' + (r.result === 'done' ? 'connected' : r.result) + (r.day === null ? ' before this list existed' : ' on day ' + r.day + (r.start === null || r.start === undefined ? '' : ' (asked day ' + r.start + ')')) + '</span></span>' + (r.result === 'done' ? '<span class="pos small">+' + fmt(r.reward) + '</span>' : '') + '</div>';
     }).join('') + '</div>';
     if (more && list.length > max) h += '<a href="#" class="small" data-act="reqhistall">Show all ' + list.length + '</a>';
@@ -2281,7 +2302,7 @@
     ui.lastS = 0;
     $('start').className = 'overlay hidden';
     $('over').className = 'overlay hidden';
-    relayout(); initCalc(); undoReset();
+    relayout(); initCalc(); undoReset(); loadPlaces();
     if (state.stats && state.stats.lines && calc.ok) requestStats();   // a loaded game shows its saved numbers at once and the worker refreshes them
     else state.stats = S.computeNetwork(state);
     if (window.TGGoals) { TGGoals.ensure(state); var evs0 = TGGoals.check(state); setTimeout(function () { handleEvents(evs0.filter(function (e) { return e.type === 'ach' || e.type === 'achBulk'; })); }, 1500); }
@@ -2773,7 +2794,7 @@
       zoomAnimation: false, fadeAnimation: false, markerZoomAnimation: false,
       doubleClickZoom: false, boxZoom: false, minZoom: 3, maxZoom: 18, attributionControl: true
     }).setView([53.3498, -6.2603], 14);
-    map.attributionControl.setPrefix(false);
+    map.attributionControl.setPrefix(false); map.attributionControl.addAttribution('Places © GeoNames (CC BY 4.0)');   // v99: town list for city requests
     L.control.scale({ metric: true, imperial: false, position: 'bottomleft', maxWidth: 110 }).addTo(map);
     setTiles();
     centerPx = map.project(map.getCenter(), Z);

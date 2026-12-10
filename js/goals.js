@@ -923,7 +923,7 @@
   function cityKey(s) { return s && s.town ? (s.cc || '') + '|' + s.town : null; }
   function logReq(state, r, result) {   // v94: past requests, newest first, up to 60
     var R = ensureReq(state); R.hist = R.hist || [];
-    R.hist.unshift({ id: r.id, type: r.type, city: r.city, town: r.town, cc: r.cc, place: r.place || '', start: r.start, day: state.day, result: result, reward: result === 'done' ? r.reward : 0, pop: r.pop, km: r.km });
+    R.hist.unshift({ id: r.id, type: r.type, city: r.city, town: r.town, cc: r.cc, place: r.place || '', start: r.start, day: state.day, result: result, reward: result === 'done' ? r.reward : 0, pop: r.pop, km: r.km, dbName: r.dbName, ground: r.ground, limit: r.limit });
     if (R.hist.length > 60) R.hist.length = 60;
   }
   function moodOf(state, key) { var R = ensureReq(state); return R.mood[key] === undefined ? 50 : R.mood[key]; }
@@ -935,6 +935,89 @@
     working(state).forEach(function (L) { for (var i = 1; i < L.stations.length; i++) u(L.stations[0], L.stations[i]); });
     ((state.stats && state.stats.walk) || []).forEach(function (w) { u(w.a, w.b); });
     return function (id) { return par[id] === undefined ? null : f(id); };
+  }
+  /* v99: real places from GeoNames (towns of 15,000+ people, CC BY 4.0), loaded by the game from data/cities.json and placed on the
+     game map: { n: name, cc, x, y, p: population, d: 1 for a district of a bigger city }. Without them requests fall back to homes and jobs. */
+  var PLACES = null;
+  var PLACE_BY_NAME = {};
+  function normName(x) { return String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, ''); }
+  function setPlaces(list) {
+    PLACES = list && list.length ? list : null; PLACE_BY_NAME = {};
+    (PLACES || []).forEach(function (P) { var k = normName(P.n); (PLACE_BY_NAME[k] = PLACE_BY_NAME[k] || []).push(P); });
+  }
+  function servedTowns(state) {
+    var sMap = S.stationMap(state), on = {}, cities = {}, all = [];
+    working(state).forEach(function (L) { if (L.vehicles > 0) L.stations.forEach(function (id) { on[id] = 1; }); });
+    Object.keys(on).forEach(function (id) {
+      var s0 = sMap.get(+id); if (!s0) return; all.push(s0);
+      var k = cityKey(s0); if (!k) return;
+      (cities[k] = cities[k] || { key: k, town: s0.town, cc: s0.cc || '', stops: [] }).stops.push(s0);
+    });
+    return { cities: cities, all: all, on: on };
+  }
+  function nearestDist(state, p, list) { var bd = Infinity; for (var i = 0; i < list.length; i++) { var q = list[i]; if (Math.abs(q.x - p.x) > 4000 || Math.abs(q.y - p.y) > 4000) continue; var d = distM(state, p, q); if (d < bd) bd = d; } return bd; }
+  function pickWeighted(state, list, wf) { var tw = 0; list.forEach(function (x) { tw += wf(x); }); var t = rnd(state) * tw; for (var i = 0; i < list.length; i++) { t -= wf(list[i]); if (t <= 0) return list[i]; } return list[list.length - 1]; }
+  function sameName(a, b) { return normName(a) === normName(b); }
+  function placeRequest(state, C, type, all, cities) {   // a real town (or a named district for 'area') near the asking town
+    if (!PLACES) return null;
+    var lo = type === 'area' ? 1500 : 6000, hi = type === 'area' ? 8000 : 35000, freeM = type === 'area' ? 800 : 2000, cand = [];
+    var ms = S.mScale(state, C.stops[0].y), pad = hi / ms, x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    C.stops.forEach(function (s0) { x0 = Math.min(x0, s0.x); x1 = Math.max(x1, s0.x); y0 = Math.min(y0, s0.y); y1 = Math.max(y1, s0.y); });
+    PLACES.forEach(function (P) {
+      if (P.x < x0 - pad || P.x > x1 + pad || P.y < y0 - pad || P.y > y1 + pad) return;
+      if (type === 'area' ? !P.d : P.d) return;   // districts for neighbourhood requests, towns for town requests
+      if (type === 'town' && P.p > 150000) return;   // a big city is not a satellite town (big contracts handle those)
+      if (sameName(P.n, C.town)) return;
+      var dC = Infinity; C.stops.forEach(function (s0) { dC = Math.min(dC, distM(state, P, s0)); });
+      if (dC < lo || dC > hi) return;
+      if (nearestDist(state, P, all) < freeM) return;
+      if (type === 'town' && partOfBigger(state, P, C, all, cities)) return;
+      cand.push({ P: P, d: dC });
+    });
+    if (!cand.length) return null;
+    var pick = pickWeighted(state, cand, function (c) { return Math.sqrt(c.P.p); });
+    return { spot: { x: pick.P.x, y: pick.P.y }, pop: pick.P.p, jobs: 0, km: Math.round(pick.d / 100) / 10, dbName: pick.P.n, real: 1 };
+  }
+  // big contract: join a town you serve to a real city 50-800 km away that your network does not reach yet
+  function makeLink(state) {
+    if (!PLACES) return null;
+    var T = servedTowns(state), popOf = {};
+    // big contracts start from real towns: one matching a place of 30,000+ people (by name, within 30 km), or with 15+ of your stops
+    Object.keys(T.cities).forEach(function (k) {
+      var C0 = T.cities[k], s0 = C0.stops[0], best = 0;
+      (PLACE_BY_NAME[normName(C0.town)] || []).forEach(function (P) { if (!P.d && P.p > best && Math.abs(P.x - s0.x) * S.mScale(state, s0.y) < 30000 && Math.abs(P.y - s0.y) * S.mScale(state, s0.y) < 30000) best = P.p; });
+      popOf[k] = best || (C0.stops.length >= 15 ? C0.stops.length * 5000 : 0);
+    });
+    var keys = Object.keys(T.cities).filter(function (k) { return T.cities[k].stops.length >= 2 && popOf[k] >= 30000; });
+    if (!keys.length) return null;
+    var groups = netGroups(state), R = ensureReq(state);
+    for (var tries = 0; tries < 8; tries++) {
+      var C = T.cities[pickWeighted(state, keys, function (k) { return Math.sqrt(popOf[k]); })];
+      var cx = 0, cy = 0; C.stops.forEach(function (s0) { cx += s0.x; cy += s0.y; }); var A = { x: cx / C.stops.length, y: cy / C.stops.length };
+      var myGroups = {}; C.stops.forEach(function (s0) { var g = groups(s0.id); if (g !== null) myGroups[g] = 1; });
+      var ms = S.mScale(state, A.y), pad = 800000 / ms, cand = [];
+      PLACES.forEach(function (P) {
+        if (P.d || P.p < 50000 || Math.abs(P.x - A.x) > pad || Math.abs(P.y - A.y) > pad) return;
+        if (sameName(P.n, C.town)) return;
+        var d = distM(state, A, P); if (d < 50000 || d > 800000) return;
+        // already joined? a stop within 5 km of it that is in the same network as the town
+        for (var i = 0; i < T.all.length; i++) { var q = T.all[i]; if (Math.abs(q.x - P.x) * ms < 5000 && Math.abs(q.y - P.y) * ms < 5000 && distM(state, q, P) < 5000 && myGroups[groups(q.id)]) return; }
+        if (R.active.some(function (r) { return r.type === 'link' && sameName(r.dbName, P.n); })) return;
+        cand.push({ P: P, d: d });
+      });
+      if (!cand.length) continue;
+      var pick = pickWeighted(state, cand, function (c) { return c.P.p * Math.exp(-c.d / 350000); });
+      var km = Math.round(pick.d / 1000), ground = km < 120 ? true : km > 600 ? false : rnd(state) < 0.5;
+      var limit = null;
+      if (rnd(state) < 0.5 && pick.P.cc === C.cc) limit = ground ? Math.ceil((km / (km > 150 ? 130 : 75) * 60 + 60) / 30) * 30 : Math.ceil((km / 450 * 60 + 150) / 30) * 30;
+      var base = rewardBase(state);
+      var lk = { id: 0, type: 'link', city: C.key, town: C.town, cc: C.cc, spot: { x: pick.P.x, y: pick.P.y }, r: 5000, dbName: pick.P.n, ccB: '', pop: pick.P.p, jobs: 0, km: km,
+        ground: ground, limit: limit, start: state.day, deadline: state.day + 90, reward: round5k(base * (limit ? 7 : 5)), real: 1 };
+      if (linkProgress(state, lk).done) continue;   // already joined (e.g. through an airport 20 km out): pick another
+      lk.id = R.nid++;
+      return lk;
+    }
+    return null;
   }
   function makeRequest(state) {
     var sMap = S.stationMap(state), on = {}, cities = {};
@@ -949,6 +1032,15 @@
     var t = rnd(state) * tw, C = cities[keys[keys.length - 1]];
     for (var i = 0; i < keys.length; i++) { t -= Math.sqrt(cities[keys[i]].stops.length); if (t <= 0) { C = cities[keys[i]]; break; } }
     var type = rnd(state) < 0.5 ? 'area' : 'town';
+    var allOn = []; state.stations.forEach(function (s0) { if (on[s0.id]) allOn.push(s0); });
+    for (var a2 = 0; a2 < 2; a2++) {   // v99: real towns and districts first
+      var tp = a2 ? (type === 'area' ? 'town' : 'area') : type, rp = placeRequest(state, C, tp, allOn, cities);
+      if (rp) {
+        var R0 = ensureReq(state), b0 = rewardBase(state);
+        return { id: R0.nid++, type: tp, city: C.key, town: C.town, cc: C.cc, spot: rp.spot, r: tp === 'area' ? 500 : 1000, pop: rp.pop, jobs: 0, km: rp.km, dbName: rp.dbName, real: 1,
+          start: state.day, deadline: state.day + (tp === 'area' ? 40 : 60), reward: round5k(b0 * (tp === 'area' ? 1.5 : 2.2)) };
+      }
+    }
     for (var attempt = 0; attempt < 2; attempt++, type = type === 'area' ? 'town' : 'area') {
       var lo = type === 'area' ? 1500 : 6000, hi = type === 'area' ? 8000 : 35000, cellM = type === 'area' ? 700 : 2000, freeM = type === 'area' ? 800 : 2000;
       var ms = S.mScale(state, C.stops[0].y), x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
@@ -988,10 +1080,30 @@
     var k = best && cityKey(best);
     return !!(k && k !== C.key && cities[k] && cities[k].stops.length > C.stops.length);
   }
+  function linkProgress(state, r) {
+    var sMap = S.stationMap(state), from = [], to = [];
+    state.stations.forEach(function (s0) { if (cityKey(s0) === r.city) from.push(s0.id); });
+    working(state).forEach(function (L) {
+      if (L.vehicles <= 0 || (r.ground && S.MODES[L.mode].straight)) return;
+      var air = S.MODES[L.mode].straight;
+      L.stations.forEach(function (id) { var s0 = sMap.get(id); if (s0 && to.indexOf(id) < 0 && distM(state, s0, r.spot) <= (air ? 25000 : r.r)) to.push(id); });
+    });
+    var nm = r.place || r.dbName;
+    if (!to.length) return { done: false, text: 'No ' + (r.ground ? 'ground ' : '') + 'stop near ' + nm + ' yet' };
+    var tm = S.networkTimes(state, from, r.ground), best = Infinity;
+    to.forEach(function (id) { if (tm.has(id)) best = Math.min(best, tm.get(id)); });
+    if (best === Infinity) return { done: false, text: nm + ' has a stop, but it is not joined to ' + r.town + (r.ground ? ' on the ground' : '') };
+    var h = Math.floor(best / 60) + ' h ' + Math.round(best % 60) + ' min';
+    if (r.limit && best > r.limit) return { done: false, text: 'Joined, but the quickest trip is ' + h + ' (needs ' + Math.round(r.limit / 60 * 10) / 10 + ' h or less)' };
+    return { done: true, text: 'Joined: ' + h + ' stop to stop' };
+  }
   function reqProgress(state, r, groups) {
+    if (r.type === 'link') return linkProgress(state, r);
     var sMap = S.stationMap(state), near = [], cityGroups = {};
     groups = groups || netGroups(state);
-    state.stations.forEach(function (s0) { if (cityKey(s0) === r.city) { var g = groups(s0.id); if (g !== null) cityGroups[g] = 1; } });
+    // v100: the town's network = its stops away from the request (new stops at the marker often get the same town name, e.g. La Giustiniana is in Rome)
+    var awayM = r.type === 'area' ? 800 : 2000;
+    state.stations.forEach(function (s0) { if (cityKey(s0) === r.city && distM(state, s0, r.spot) > awayM) { var g = groups(s0.id); if (g !== null) cityGroups[g] = 1; } });
     working(state).forEach(function (L) { L.stations.forEach(function (id) { var s0 = sMap.get(id); if (s0 && distM(state, s0, r.spot) <= r.r && near.indexOf(s0) < 0) near.push(s0); }); });
     if (!near.length) return { done: false, text: 'No stop near the marker yet' };
     var ok = near.some(function (s0) { return cityGroups[groups(s0.id)]; });
@@ -1009,12 +1121,18 @@
         Object.keys(on0).forEach(function (id) { var s0 = sMap0.get(+id); if (!s0) return; all0.push(s0); var k = cityKey(s0); if (k) (cities0[k] = cities0[k] || { key: k, stops: [] }).stops.push(s0); });
         if (cities0[r.city] && partOfBigger(state, r.spot, cities0[r.city], all0, cities0)) { logReq(state, r, 'withdrawn'); out.push({ type: 'reqWithdrawn', req: r }); return; }
       }
-      if (p.done) { state.balance += r.reward; setMood(state, r.city, 15); R.done++; logReq(state, r, 'done'); out.push({ type: 'reqDone', req: r }); return; }
+      if (p.done) { state.balance += r.reward; setMood(state, r.city, r.type === 'link' ? 20 : 15); if (r.type === 'link' && r.place && r.ccB) setMood(state, r.ccB + '|' + r.place, 20); R.done++; logReq(state, r, 'done'); out.push({ type: 'reqDone', req: r }); return; }
       if (state.day > r.deadline) { setMood(state, r.city, -10); R.missed++; logReq(state, r, 'missed'); out.push({ type: 'reqMissed', req: r }); return; }
       keep.push(r);
     });
     R.active = keep;
-    if (R.active.length < 2 && state.day >= R.next) {
+    if (R.nextLink === undefined) R.nextLink = state.day + 10;
+    if (PLACES && state.day >= R.nextLink && !R.active.some(function (q) { return q.type === 'link'; })) {   // v99: at most one big contract at a time
+      var lk = makeLink(state);
+      if (lk) { R.active.push(lk); out.push({ type: 'reqNew', req: lk }); R.nextLink = state.day + 25 + Math.floor(rnd(state) * 15); }
+      else R.nextLink = state.day + 10;
+    }
+    if (R.active.filter(function (q) { return q.type !== 'link'; }).length < 2 && state.day >= R.next) {
       var nr = makeRequest(state);
       if (nr) { R.active.push(nr); out.push({ type: 'reqNew', req: nr }); R.next = state.day + 12 + Math.floor(rnd(state) * 10); }
       else R.next = state.day + 5;
@@ -1035,7 +1153,7 @@
 
   var api = {
     ensure: ensureGoals, check: function (s) { return check(s); }, achList: achList, ACH_GROUPS: GROUPS, checkAch: checkAch, skip: skip, progress: progress, metrics: metrics, fx: fx, seasonOf: seasonOf, SEASONS: SEASONS,
-    activeEvents: activeEvents, ensureReq: ensureReq, reqProgress: reqProgress, declineRequest: declineRequest, moodOf: moodOf, makeRequest: makeRequest, checkRequests: checkRequests, spawnEvent: spawnEvent, EVENT_TYPES: EVENT_TYPES, GOAL_TYPES: Object.keys(MAKERS), makeGoal: function (state, key) { return makeGoal(state, key, metrics(state)); }, YEAR: YEAR
+    activeEvents: activeEvents, ensureReq: ensureReq, reqProgress: reqProgress, setPlaces: setPlaces, makeLink: makeLink, declineRequest: declineRequest, moodOf: moodOf, makeRequest: makeRequest, checkRequests: checkRequests, spawnEvent: spawnEvent, EVENT_TYPES: EVENT_TYPES, GOAL_TYPES: Object.keys(MAKERS), makeGoal: function (state, key) { return makeGoal(state, key, metrics(state)); }, YEAR: YEAR
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TGGoals = api;
