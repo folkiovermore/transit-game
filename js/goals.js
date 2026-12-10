@@ -1016,7 +1016,7 @@
       var dC = Infinity; C.stops.forEach(function (s0) { dC = Math.min(dC, distM(state, P, s0)); });
       if (dC < lo || dC > hi) return;
       if (nearestDist(state, P, all) < freeM) return;
-      if (type === 'town' && partOfBigger(state, P, C, all, cities)) return;
+      if (!nearestIsOwn(state, P, C, all)) return;   // v105: the asking town's own stop must be the closest one (was: town requests only, and only towns bigger than it)
       cand.push({ P: P, d: dC });
     });
     if (!cand.length) return null;
@@ -1111,7 +1111,7 @@
         var dCity = Infinity; C.stops.forEach(function (s0) { dCity = Math.min(dCity, distM(state, p, s0)); });
         if (dCity < lo || dCity > hi) return;
         for (var j = 0; j < all.length; j++) if (Math.abs(all[j].x - p.x) * ms < freeM && Math.abs(all[j].y - p.y) * ms < freeM && distM(state, p, all[j]) < freeM) return;
-        if (type === 'town' && partOfBigger(state, p, C, all, cities)) return;   // v95: a bigger city's own district is not a satellite town
+        if (!nearestIsOwn(state, p, C, all)) return;   // v105: closest to the asking town's own stops (v95 only checked bigger towns)
         cand.push({ p: p, pop: c.pop, jobs: c.jobs, score: type === 'area' ? c.pop + c.jobs : c.pop, d: dCity });
       });
       if (!cand.length) continue;
@@ -1148,7 +1148,7 @@
         var dC = Infinity; C.stops.forEach(function (s0) { dC = Math.min(dC, distM(state, l, s0)); });
         if (dC < 1500 || dC > 8000) return;
         if (nearestDist(state, l, all) < 600) return;
-        if (partOfBigger(state, l, C, all, cities)) return;   // it belongs to a bigger town you serve
+        if (!nearestIsOwn(state, l, C, all)) return;   // v105: it is closest to another town's stops
         if (ensureReq(state).active.some(function (q) { return q.lmId === l.id; })) return;
         cand.push({ l: l, d: dC });
       });
@@ -1315,6 +1315,14 @@
   function journeyName(J) { return 'Journey to ' + J.cities[J.cities.length - 1].n; }
 
   // v95: the spot is closer to another town you serve that is bigger than the one asking (Paris's 20th arrondissement for Palaiseau)
+  /* v105: a place belongs to the town whose stop is closest to it. Stops around Paris are named after their own suburbs (Sevran, Aulnay,
+     Tremblay), so v95's "closer to a bigger town" check let Palaiseau ask for Chelles on the other side of Paris. Neighbourhood, town and
+     landmark requests now need the asking town's own stop to be the nearest working stop. */
+  function nearestIsOwn(state, p, C, all) {
+    var best = null, bd = Infinity;
+    all.forEach(function (s0) { var d = distM(state, p, s0); if (d < bd) { bd = d; best = s0; } });
+    return !best || cityKey(best) === C.key;
+  }
   function partOfBigger(state, p, C, all, cities) {
     var best = null, bd = Infinity;
     all.forEach(function (s0) { var d = distM(state, p, s0); if (d < bd) { bd = d; best = s0; } });
