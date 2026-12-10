@@ -181,10 +181,13 @@
       ctx.fillText('Goal', p.x, p.y - r * pulse - 6);
     });
     var onLineIds = {}; if (state.req && state.req.active && state.req.active.length) state.lines.forEach(function (L) { if (L.stations.length >= 2) L.stations.forEach(function (id) { onLineIds[id] = 1; }); });
+    var reqGroups = null;
     ((state.req && state.req.active) || []).forEach(function (r) {   // v93: city requests, purple
       // v96: second circle on the asking town's nearest stop (what to connect to), its other stops dotted, and a dashed link between the two
       var tStops = [], tBest = null, tbd = Infinity;
       state.stations.forEach(function (s0) { if (s0.town === r.town && (s0.cc || '') === (r.cc || '') && onLineIds[s0.id]) { tStops.push(s0); var d0 = Math.hypot(s0.x - r.spot.x, s0.y - r.spot.y); if (d0 < tbd) { tbd = d0; tBest = s0; } } });
+      var nn = TGGoals.reqNearest ? TGGoals.reqNearest(state, r, reqGroups || (reqGroups = TGGoals.netGroups(state))) : null;   // v102: nearest stop joined to the town's network, not only stops named after the town
+      if (nn) tBest = nn.stop;
       if (tBest) {
         var q = toScreen(tBest), p0 = toScreen(r.spot);
         ctx.strokeStyle = 'rgba(205,178,255,0.75)'; ctx.lineWidth = 2; ctx.setLineDash([2, 7]);
@@ -990,6 +993,7 @@
       else if (ev.type === 'over') showOver();
       else if (ev.type === 'goal') toast('Goal done: ' + ev.goal.title + '. +' + fmt(ev.goal.reward), 5200);
       else if (ev.type === 'goalExpired') toast('Contract ran out: ' + ev.goal.title, 4200);
+      else if (ev.type === 'goalRetired') toast('Goal retired after 90 days: ' + ev.goal.title + '. A new one takes its place.', 4800);
       else if (ev.type === 'event') toast((ev.event.good ? 'Good news: ' : 'Trouble: ') + ev.event.title, 5200);
       else if (ev.type === 'eventEnd') toast('Over: ' + ev.event.title, 3000);
       else if (ev.type === 'reqNew') { pumpReqNames(); toast('🏛 New request from ' + ev.req.town + ': ' + (ev.req.type === 'link' ? 'a big contract to ' + (ev.req.dbName || 'a city far away') + ', ' + ev.req.km + ' km' : ev.req.type === 'area' ? 'a neighbourhood wants a stop' : 'a town nearby wants a link') + '. See Goals › Requests.', 5200); }

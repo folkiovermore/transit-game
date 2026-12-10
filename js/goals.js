@@ -25,11 +25,19 @@
   function working(state) { return state.lines.filter(function (L) { return L.stations.length >= 2; }); }
   function distM(state, a, b) { return Math.hypot(a.x - b.x, a.y - b.y) * S.mScale(state, (a.y + b.y) / 2); }
   function round5k(v) { return Math.max(5000, Math.round(v / 5000) * 5000); }
-  function niceUp(v) {                               // next round number above v
-    var steps = [100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 1000000, 2500000, 5000000, 10000000, 25000000, 50000000, 100000000];
-    for (var i = 0; i < steps.length; i++) if (steps[i] > v) return steps[i];
-    return Math.ceil(v * 1.5);
+  function niceUp(v) {                               // next round number above v: 100, 250, 500, 1000, 2500 ... at any size
+    if (!(v >= 100)) return 100;                     // v102: above 100M it used to return 1.5x v, so money goals in big games asked for nearly double the balance
+    var p = Math.pow(10, Math.floor(Math.log10(v)));
+    var steps = [1, 2.5, 5, 10];
+    for (var i = 0; i < steps.length; i++) if (steps[i] * p > v) return steps[i] * p;
+    return 10 * p;
   }
+  function ceil3(v) {                                 // v102: round up to 3 significant digits (€25.38B -> €25.4B)
+    if (v < 100) return Math.max(1, Math.ceil(v));
+    var p = Math.pow(10, Math.floor(Math.log10(v)) - 2);
+    return Math.ceil(v / p) * p;
+  }
+  var RETIRE_DAYS = 90;                               // v102: a goal without a deadline that is still open after this many days makes way for a new one
   function niceRound(v) {                             // 2 significant digits
     if (v < 10) return Math.max(1, Math.round(v));
     var p = Math.pow(10, Math.floor(Math.log10(v)) - 1);
@@ -421,7 +429,9 @@
       return { kind: 'numbers', title: 'Earn ' + money(T) + ' profit a day', desc: 'Daily profit after all costs.', target: T, reward: round5k(base * 1.2) };
     },
     balance: function (state, m, base) {
-      var T = niceUp(Math.max(state.balance, 200000) * 1.4 - 1);
+      // v102: about 60 days of today's profit, at least 10% and at most 40% more than you have (was 1.4x, which became 2.1x above €100M)
+      var bal = Math.max(state.balance, 200000), pr = state.stats ? Math.max(0, state.stats.profit) : 0;
+      var T = ceil3(Math.min(bal * 1.4, Math.max(bal * 1.1, bal + pr * 60)));
       return { kind: 'numbers', title: 'Save up ' + money(T), desc: 'Have this much in the bank.', target: T, reward: round5k(base * 0.8) };
     },
     spot: function (state, m, base) {
@@ -449,7 +459,7 @@
     ridersoon: function (state, m, base) {
       var cur = state.stats ? state.stats.riders : 0;
       if (cur < 50) return null;
-      var T = niceRound(cur * 1.25);
+      var T = niceRound(cur * (cur > 100000 ? 1.1 : 1.25));   // v102: +10% for big networks (was +25% at any size)
       return { kind: 'contract', title: 'Reach ' + num(T) + ' riders a day within 15 days', desc: 'Grow the network quickly for a bonus. No penalty if you miss it.', target: T, days: 15, reward: round5k(base * 1.8) };
     },
     busonly: function (state, m, base) {
@@ -532,13 +542,18 @@
       return { kind: 'challenge', title: 'Leave fewer than ' + num(T) + ' people behind', desc: 'People left waiting at stops per day, across the network. Add vehicles or lines where it is crowded. ' + num(m.waiting) + ' now.', target: T, reward: round5k(base * 1.5) };
     },
     quickbal: function (state, m, base) {
-      var T = niceUp(Math.max(state.balance, 200000) * 1.25);
+      // v102: saving 25% faster than today's profit allows (balance + 25 days of profit), at most 1.25x the balance. Was 1.25x the balance, rounded up to
+      // 1.9x above €100M: €20B in the bank asked for €17B more in 20 days while earning €100M a day.
+      var pr = state.stats ? state.stats.profit : 0;
+      if (pr <= 0) return null;
+      var bal = Math.max(state.balance, 200000);
+      var T = ceil3(Math.min(bal * 1.25, bal + pr * 25));
       return { kind: 'contract', title: 'Reach ' + money(T) + ' in the bank within 20 days', desc: 'Save quickly for a bonus. No penalty if you miss it.', target: T, days: 20, reward: round5k(base * 1.6) };
     },
     quickprofit: function (state, m, base) {
       var cur = state.stats ? state.stats.profit : 0;
       if (cur <= 0) return null;
-      var T = Math.max(5000, round5k(cur * 1.2));
+      var T = Math.max(5000, round5k(cur * (cur > 1000000 ? 1.1 : 1.2)));   // v102: +10% for big networks (was +20% at any size)
       return { kind: 'contract', title: 'Earn ' + money(T) + ' a day within 20 days', desc: 'Lift your daily profit fast for a bonus. No penalty if you miss it.', target: T, days: 20, reward: round5k(base * 1.6) };
     },
     quickstops: function (state, m, base) {
@@ -811,6 +826,10 @@
         G.missed.unshift({ title: g.title, day: state.day });
         if (G.missed.length > 25) G.missed.pop();
         out.push({ type: 'goalExpired', goal: g });
+      } else if (g.deadline === undefined && g.start !== undefined && state.day - g.start >= RETIRE_DAYS) {
+        // v102: open-ended goals that sat unfinished for 90 days are retired, no penalty, so they don't block a slot for ever
+        G.retired = (G.retired || 0) + 1; remember(G, g.key);
+        out.push({ type: 'goalRetired', goal: g });
       } else keep.push(g);
     });
     G.active = keep;
@@ -1097,13 +1116,32 @@
     if (r.limit && best > r.limit) return { done: false, text: 'Joined, but the quickest trip is ' + h + ' (needs ' + Math.round(r.limit / 60 * 10) / 10 + ' h or less)' };
     return { done: true, text: 'Joined: ' + h + ' stop to stop' };
   }
+  function reqCityGroups(state, r, groups) {
+    // v100: the town's network = its stops away from the request (new stops at the marker often get the same town name, e.g. La Giustiniana is in Rome)
+    var awayM = r.type === 'area' ? 800 : 2000, cityGroups = {};
+    state.stations.forEach(function (s0) { if (cityKey(s0) === r.city && distM(state, s0, r.spot) > awayM) { var g = groups(s0.id); if (g !== null) cityGroups[g] = 1; } });
+    return cityGroups;
+  }
+  /* v102: the stop nearest the marker that already counts as the town's network (any stop joined to it, whatever its own town:
+     Aéroport CDG is in Tremblay-en-France but joined to Paris by RER B). The map's "nearest" ring used to look at stops named after the town only. */
+  function reqNearest(state, r, groups) {
+    if (r.type === 'link') return null;
+    groups = groups || netGroups(state);
+    var cityGroups = reqCityGroups(state, r, groups), sMap = S.stationMap(state), best = null, bd = Infinity;
+    working(state).forEach(function (L) {
+      L.stations.forEach(function (id) {
+        var g = groups(id); if (g === null || !cityGroups[g]) return;
+        var s0 = sMap.get(id); if (!s0) return;
+        var d = distM(state, s0, r.spot); if (d < bd) { bd = d; best = s0; }
+      });
+    });
+    return best ? { stop: best, m: bd } : null;
+  }
   function reqProgress(state, r, groups) {
     if (r.type === 'link') return linkProgress(state, r);
-    var sMap = S.stationMap(state), near = [], cityGroups = {};
+    var sMap = S.stationMap(state), near = [];
     groups = groups || netGroups(state);
-    // v100: the town's network = its stops away from the request (new stops at the marker often get the same town name, e.g. La Giustiniana is in Rome)
-    var awayM = r.type === 'area' ? 800 : 2000;
-    state.stations.forEach(function (s0) { if (cityKey(s0) === r.city && distM(state, s0, r.spot) > awayM) { var g = groups(s0.id); if (g !== null) cityGroups[g] = 1; } });
+    var cityGroups = reqCityGroups(state, r, groups);
     working(state).forEach(function (L) { L.stations.forEach(function (id) { var s0 = sMap.get(id); if (s0 && distM(state, s0, r.spot) <= r.r && near.indexOf(s0) < 0) near.push(s0); }); });
     if (!near.length) return { done: false, text: 'No stop near the marker yet' };
     var ok = near.some(function (s0) { return cityGroups[groups(s0.id)]; });
@@ -1153,7 +1191,7 @@
 
   var api = {
     ensure: ensureGoals, check: function (s) { return check(s); }, achList: achList, ACH_GROUPS: GROUPS, checkAch: checkAch, skip: skip, progress: progress, metrics: metrics, fx: fx, seasonOf: seasonOf, SEASONS: SEASONS,
-    activeEvents: activeEvents, ensureReq: ensureReq, reqProgress: reqProgress, setPlaces: setPlaces, makeLink: makeLink, declineRequest: declineRequest, moodOf: moodOf, makeRequest: makeRequest, checkRequests: checkRequests, spawnEvent: spawnEvent, EVENT_TYPES: EVENT_TYPES, GOAL_TYPES: Object.keys(MAKERS), makeGoal: function (state, key) { return makeGoal(state, key, metrics(state)); }, YEAR: YEAR
+    activeEvents: activeEvents, ensureReq: ensureReq, reqProgress: reqProgress, reqNearest: reqNearest, netGroups: netGroups, setPlaces: setPlaces, makeLink: makeLink, declineRequest: declineRequest, moodOf: moodOf, makeRequest: makeRequest, checkRequests: checkRequests, spawnEvent: spawnEvent, EVENT_TYPES: EVENT_TYPES, GOAL_TYPES: Object.keys(MAKERS), makeGoal: function (state, key) { return makeGoal(state, key, metrics(state)); }, YEAR: YEAR
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TGGoals = api;

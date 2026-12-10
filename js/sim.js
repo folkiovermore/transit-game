@@ -546,7 +546,7 @@
       var prevLid = null;
       rt.edges.forEach(function (e) {
         var ls = stats.lines[e.lid];
-        ls.revenue += revenue * (e.km / km);
+        ls.revenue += revenue * (e.km * (MODES[lineInfo.get(e.lid).line.mode].fareMult || 1) / km);   // v102: share by fare-km, like the fare itself (flights showed up to 5x their real revenue)
         if (e.lid !== prevLid) ls.riders += carried * 2;
         prevLid = e.lid;
       });
