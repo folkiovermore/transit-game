@@ -167,6 +167,7 @@
     });
   }
 
+  function freshN(r) { var p = TGGoals.reqProgress(state, r); return p.done ? 'done' : p.text.split(' stops')[0] + ' stops'; }
   /* contract markers and event areas */
   function drawMarkers() {
     if (!ui.view.markers || !window.TGGoals || !state.goals) return;
@@ -182,6 +183,28 @@
     });
     var onLineIds = {}; if (state.req && state.req.active && state.req.active.length) state.lines.forEach(function (L) { if (L.stations.length >= 2) L.stations.forEach(function (id) { onLineIds[id] = 1; }); });
     var reqGroups = null;
+    var JR = state.req && state.req.jour;
+    if (JR) {   // v104: journey, gold: legs done solid, the next leg dashed, the rest dotted
+      ctx.save(); ctx.lineCap = 'round';
+      for (var ji = 0; ji < JR.cities.length - 1; ji++) {
+        var ja = toScreen(JR.cities[ji]), jb = toScreen(JR.cities[ji + 1]);
+        ctx.strokeStyle = ji < JR.step ? 'rgba(255,203,13,0.9)' : ji === JR.step ? 'rgba(255,203,13,0.75)' : 'rgba(255,203,13,0.35)';
+        ctx.lineWidth = ji < JR.step ? 4 : 2.5; ctx.setLineDash(ji < JR.step ? [] : ji === JR.step ? [10, 8] : [2, 8]);
+        ctx.beginPath(); ctx.moveTo(ja.x, ja.y); ctx.lineTo(jb.x, jb.y); ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      JR.cities.forEach(function (c, i) {
+        var q = toScreen(c), done = i <= JR.step, next = i === JR.step + 1, rr = next ? 9 + 2 * Math.sin(t * 2.5) : 6;
+        ctx.fillStyle = done ? '#FFCB0D' : 'rgba(20,21,23,0.9)'; ctx.strokeStyle = '#FFCB0D'; ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.arc(q.x, q.y, rr, 0, 6.283); ctx.fill(); ctx.stroke();
+        if (done || next || V.s > 0.02) {
+          var jl = '🧭 ' + c.n + (next ? ' (next)' : '');
+          ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(20,21,23,0.85)';
+          ctx.strokeText(jl, q.x, q.y - rr - 6); ctx.fillStyle = '#FFE27A'; ctx.fillText(jl, q.x, q.y - rr - 6);
+        }
+      });
+      ctx.restore(); ctx.textAlign = 'left';
+    }
     ((state.req && state.req.active) || []).forEach(function (r) {   // v93: city requests, purple
       // v96: second circle on the asking town's nearest stop (what to connect to), its other stops dotted, and a dashed link between the two
       var tStops = [], tBest = null, tbd = Infinity;
@@ -206,7 +229,8 @@
       ctx.beginPath(); ctx.arc(p.x, p.y, rr * pulse, 0, 6.283); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
       ctx.fillStyle = '#B07CFF'; ctx.beginPath(); ctx.arc(p.x, p.y, 5, 0, 6.283); ctx.fill();
       ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'center';
-      var lbl = '🏛 ' + (r.place || r.dbName || 'Request') + (r.type === 'link' ? ' ↔ ' : ' → ') + r.town + (r.type === 'link' ? (r.ground ? ' (ground only)' : ' (any way)') : '');
+      var lbl = r.type === 'fresh' ? '🏛 ' + r.town + ' wants a network (' + freshN(r) + ')' : r.type === 'airport' ? '🏛 ' + r.town + ' ↔ airport (ground)' :
+        '🏛 ' + (r.place || r.dbName || 'Request') + (r.type === 'link' ? ' ↔ ' : ' → ') + r.town + (r.type === 'link' ? (r.ground ? ' (ground only)' : ' (any way)') : '');
       ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(20,21,23,0.85)'; ctx.strokeText(lbl, p.x, p.y - rr * pulse - 6); ctx.fillStyle = '#CDB2FF'; ctx.fillText(lbl, p.x, p.y - rr * pulse - 6);
       ctx.textAlign = 'left';
     });
@@ -996,7 +1020,10 @@
       else if (ev.type === 'goalRetired') toast('Goal retired after 90 days: ' + ev.goal.title + '. A new one takes its place.', 4800);
       else if (ev.type === 'event') toast((ev.event.good ? 'Good news: ' : 'Trouble: ') + ev.event.title, 5200);
       else if (ev.type === 'eventEnd') toast('Over: ' + ev.event.title, 3000);
-      else if (ev.type === 'reqNew') { pumpReqNames(); toast('🏛 New request from ' + ev.req.town + ': ' + (ev.req.type === 'link' ? 'a big contract to ' + (ev.req.dbName || 'a city far away') + ', ' + ev.req.km + ' km' : ev.req.type === 'area' ? 'a neighbourhood wants a stop' : 'a town nearby wants a link') + '. See Goals › Requests.', 5200); }
+      else if (ev.type === 'reqNew') { pumpReqNames(); toast('🏛 New request from ' + ev.req.town + ': ' + (ev.req.type === 'link' ? 'a big contract to ' + (ev.req.dbName || 'a city far away') + ', ' + ev.req.km + ' km' : ev.req.type === 'poi' ? ev.req.place + ' needs a stop' : ev.req.type === 'airport' ? 'join it to its airport, ' + ev.req.place : ev.req.type === 'border' ? (ev.req.dbName || 'a town') + ' across the border wants a link' : ev.req.type === 'fresh' ? 'it wants lines of its own' : ev.req.type === 'area' ? 'a neighbourhood wants a stop' : 'a town nearby wants a link') + '. See Goals › Requests.', 5200); }
+      else if (ev.type === 'jNew') toast('🧭 A new journey: ' + ev.jour.cities.map(function (c) { return c.n; }).join(' → ') + '. See Goals › Requests.', 6000);
+      else if (ev.type === 'jStep') toast('🧭 Journey: you reached ' + ev.city.n + '! +' + fmt(ev.jour.stepReward) + '. Next: ' + ev.jour.cities[ev.jour.step + 1].n + '.', 6000);
+      else if (ev.type === 'jDone') toast('🧭 Journey complete: ' + ev.jour.cities.map(function (c) { return c.n; }).join(' → ') + '! +' + fmt(ev.jour.reward), 7000);
       else if (ev.type === 'reqDone') toast('🏛 ' + ev.req.town + ' is pleased: ' + (ev.req.place || 'the request') + ' is connected. +' + fmt(ev.req.reward), 5200);
       else if (ev.type === 'reqWithdrawn') toast('🏛 ' + ev.req.town + ' withdrew its request for ' + (ev.req.place || 'a link') + ': it is part of a bigger city. No mood lost.', 5200);
       else if (ev.type === 'reqMissed') toast('🏛 ' + ev.req.town + ' is disappointed: ' + (ev.req.place || 'the request') + ' was not connected in time', 5200);
@@ -1752,7 +1779,7 @@
     if (!window.TGGoals || !TGGoals.setPlaces || !state || state.source !== 'osm') return;
     var use = function (raw) {
       placesRaw = raw;
-      var list = raw.map(function (a) { var p = map.project(L.latLng(a[2], a[3]), Z); return { n: a[0], cc: a[1], x: p.x - centerPx.x, y: p.y - centerPx.y, p: a[4], d: a[5] ? 1 : 0 }; });
+      var list = raw.map(function (a) { var p = map.project(L.latLng(a[2], a[3]), Z); return { n: a[0], cc: a[1], x: p.x - centerPx.x, y: p.y - centerPx.y, p: a[4], d: a[5] ? 1 : 0, la: a[2] }; });
       TGGoals.setPlaces(list);
     };
     if (placesRaw) return use(placesRaw);
@@ -1764,34 +1791,65 @@
   function reqTitle(r) {
     var pl = esc(r.place || r.dbName || (r.type === 'area' ? 'a neighbourhood' : 'a town nearby'));
     if (r.type === 'link') return 'Big contract: ' + esc(r.town) + ' ↔ ' + pl;
+    if (r.type === 'poi') return 'A stop for ' + pl;
+    if (r.type === 'airport') return 'Join ' + esc(r.town) + ' to its airport';
+    if (r.type === 'border') return 'Across the border: ' + pl + ' → ' + esc(r.town);
+    if (r.type === 'fresh') return pl + ' wants a network';
     return r.type === 'area' ? 'A stop for ' + pl : 'Connect ' + pl + ' to ' + esc(r.town);
   }
   function reqDesc(r) {
     var pl = esc(r.place || r.dbName || 'This place');
     if (r.type === 'link') return 'Join ' + esc(r.town) + ' to ' + pl + ' (' + num(r.pop) + ' people, ' + num(r.km) + ' km away). ' + (r.ground ? '<b>Ground only</b>: trains, coaches, buses or ferries, no flights.' : '<b>Any way</b>, flights included.') +
       (r.limit ? ' The quickest trip, stop to stop, must take <b>' + Math.round(r.limit / 60 * 10) / 10 + ' h or less</b>.' : '') + ' Needs a stop within 5 km of ' + pl + (r.ground ? '' : ' (or an airport within 25 km)') + ' joined to ' + esc(r.town) + '\'s network; changes are fine. Both towns\' moods +20.';
+    if (r.type === 'poi') return pl + ', ' + esc(r.town) + '\'s ' + ((window.TGGoals && TGGoals.POI_KINDS[r.lmKind]) || 'landmark') + ' ' + r.km + ' km from its nearest stop, has no stop. Put a stop within 500 m of it, joined to ' + esc(r.town) + '\'s network.';
+    if (r.type === 'airport') return pl + (r.code ? ' (' + esc(r.code) + ')' : '') + ', ' + r.km + ' km from ' + esc(r.town) + ', has flights but no way to get there on the ground. Join it to ' + esc(r.town) + '\'s network with trains, buses, trams or coaches (changes fine, flights don\'t count).';
+    if (r.type === 'border') return pl + ' (' + flagOf(r.ccB) + ' ' + num(r.pop) + ' people, ' + r.km + ' km away over the border) wants a link to ' + esc(r.town) + '. Put a stop within 1 km of the marker, joined to ' + esc(r.town) + '\'s network.';
+    if (r.type === 'fresh') return pl + ' (' + num(r.pop) + ' people, ' + r.km + ' km from your nearest stop) has none of your lines yet. Open lines with at least ' + r.need + ' stops within ' + Math.round(r.r / 1000) + ' km of the centre. It doesn\'t need to join anything else.';
     return r.type === 'area' ? pl + ', ' + r.km + ' km from ' + esc(r.town) + '\'s nearest stop, has no stop: ' + num(r.pop) + ' people live and ' + num(r.jobs) + ' work there. Put a stop within 500 m of the marker, joined to ' + esc(r.town) + '\'s network.'
       : pl + ' (' + num(r.pop) + ' people, ' + r.km + ' km out) wants a link into ' + esc(r.town) + '. Put a stop within 1 km of the marker, on a line joined to ' + esc(r.town) + '\'s network (a shared stop or a short walk counts).';
   }
   function requestsHtml(T) {
     if (!T.ensureReq) return '';
-    var R = T.ensureReq(state), h = '<div class="muted small"><b>City requests</b> 🏛 towns you serve asking for a connection</div>';
+    var R = T.ensureReq(state), h = journeyHtml(T, R) + '<div class="muted small"><b>City requests</b> 🏛 towns you serve asking for a connection</div>';
     if (!R.active.length) h += '<div class="card muted">No requests right now. ' + (state.day < R.next ? 'The next one comes in about ' + (R.next - state.day) + ' days.' : 'One comes as soon as a town you serve has somewhere that needs you.') + '</div>';
     R.active.forEach(function (r) {
       var p = T.reqProgress(state, r), left = Math.max(0, r.deadline - state.day + 1), mood = T.moodOf(state, r.city);
       h += '<div class="card goalcard reqcard"><span class="lrow"><b>' + reqTitle(r) + '</b><span class="grow"></span><span class="pos">+' + fmt(r.reward) + '</span></span>' +
         '<span class="muted">' + flagOf(r.cc) + ' ' + esc(r.town) + ' council ' + moodFace(mood) + ' · ' + reqDesc(r) + '</span>' +
+        (r.type === 'fresh' ? '<span class="bar"><span style="width:' + Math.round(Math.min(1, (parseInt(p.text, 10) || (p.done ? r.need : 0)) / r.need) * 100) + '%;background:#B07CFF"></span></span>' : '') +
         '<span class="lrow muted small"><span>' + esc(p.text) + '</span><span class="grow"></span><span>' + left + ' days left</span></span>' +
         '<span class="lrow"><button type="button" class="btn small" data-act="reqshow" data-id="' + r.id + '">Show on map</button><span class="grow"></span><button type="button" class="btn small" data-act="reqdecline" data-id="' + r.id + '">Decline</button></span></div>';
     });
     if (R.done || R.missed || R.declined) h += '<div class="muted small">' + R.done + ' done · ' + R.missed + ' missed' + (R.declined ? ' · ' + R.declined + ' declined' : '') + '. Done: +15 town mood, missed: −10, declined: −5.</div>';
     return h;
   }
+  /* v104: journeys */
+  function journeyHtml(T, R) {
+    if (!T.journeyStep) return '';
+    var J = R.jour, h = '<div class="muted small"><b>Journey</b> 🧭 join real cities one after another, on the ground</div>';
+    if (!J) {
+      h += '<div class="card muted">No journey right now. ' + (R.nextJour !== undefined && state.day < R.nextJour ? 'The next one comes in about ' + (R.nextJour - state.day) + ' days.' : 'One comes as soon as there is somewhere to go.') + '</div>';
+    } else {
+      var p = J.step < J.cities.length - 1 ? T.journeyStep(state, J, J.step) : { text: '' };
+      h += '<div class="card goalcard jourcard"><span class="lrow"><b>' + esc(T.journeyName(J)) + '</b><span class="grow"></span><span class="pos">+' + fmt(J.stepReward) + ' a leg, +' + fmt(J.reward) + ' at the end</span></span>' +
+        '<div class="jsteps">' + J.cities.map(function (c, i) {
+          var st = i <= J.step ? '✅' : i === J.step + 1 ? '➡️' : '⬜';
+          return '<span class="jstep' + (i === J.step + 1 ? ' on' : '') + '">' + st + ' ' + flagOf(c.cc) + ' ' + esc(c.n) + (i > 0 && J.done[i - 1] !== undefined ? ' <span class="muted small">day ' + J.done[i - 1] + '</span>' : '') + '</span>';
+        }).join('<span class="muted"> → </span>') + '</div>' +
+        '<span class="muted">Join each city to the one before it on the ground: trains, coaches, buses or ferries, changes fine, no flights. A stop within 5 km of the next city counts. No deadline.</span>' +
+        '<span class="lrow muted small"><span>Next: ' + esc(J.cities[J.step + 1].n) + ' · ' + esc(p.text) + '</span></span>' +
+        '<span class="lrow"><button type="button" class="btn small" data-act="jshow">Show on map</button><span class="grow"></span><button type="button" class="btn small" data-act="jabandon">Give up</button></span></div>';
+    }
+    if (R.jhist && R.jhist.length) h += '<div class="reqhist">' + R.jhist.slice(0, 5).map(function (j) {
+      return '<div class="reqrow"><span>' + (j.result === 'done' ? '🏁' : '➖') + '</span><span class="cname"><b>' + j.names.map(esc).join(' → ') + '</b><span class="muted small">' + (j.result === 'done' ? 'completed' : 'given up after ' + j.legs + ' leg' + (j.legs === 1 ? '' : 's')) + ' on day ' + j.day + '</span></span></div>';
+    }).join('') + '</div>';
+    return h;
+  }
   function reqHistHtml(list, max, more) {   // v94: past requests
     if (!list.length) return '';
     var icon = { done: '✅', missed: '❌', declined: '➖', withdrawn: '↩️' };
     var h = '<div class="muted small" style="margin-top:8px"><b>Past requests</b></div><div class="reqhist">' + list.slice(0, max).map(function (r) {
-      var what = r.type === 'link' ? esc(r.town) + ' ↔ ' + esc(r.place || r.dbName || 'a city') + ' <span class="muted small">(' + r.km + ' km, ' + (r.ground ? 'ground' : 'any way') + ')</span>' : r.type === 'area' ? 'A stop for ' + esc(r.place || r.dbName || 'a neighbourhood') : esc(r.place || r.dbName || 'A town nearby') + ' → ' + esc(r.town);
+      var what = r.type === 'poi' ? 'A stop for ' + esc(r.place || 'a landmark') : r.type === 'airport' ? esc(r.town) + ' ↔ its airport ' + esc(r.place || '') : r.type === 'border' ? esc(r.place || r.dbName || 'A town') + ' → ' + esc(r.town) + ' <span class="muted small">(across the border)</span>' : r.type === 'fresh' ? 'A network for ' + esc(r.town) : r.type === 'link' ? esc(r.town) + ' ↔ ' + esc(r.place || r.dbName || 'a city') + ' <span class="muted small">(' + r.km + ' km, ' + (r.ground ? 'ground' : 'any way') + ')</span>' : r.type === 'area' ? 'A stop for ' + esc(r.place || r.dbName || 'a neighbourhood') : esc(r.place || r.dbName || 'A town nearby') + ' → ' + esc(r.town);
       return '<div class="reqrow"><span>' + icon[r.result] + '</span><span class="cname"><b>' + what + '</b><span class="muted small">' + flagOf(r.cc) + ' ' + esc(r.town) + ' · ' + (r.result === 'done' ? 'connected' : r.result) + (r.day === null ? ' before this list existed' : ' on day ' + r.day + (r.start === null || r.start === undefined ? '' : ' (asked day ' + r.start + ')')) + '</span></span>' + (r.result === 'done' ? '<span class="pos small">+' + fmt(r.reward) + '</span>' : '') + '</div>';
     }).join('') + '</div>';
     if (more && list.length > max) h += '<a href="#" class="small" data-act="reqhistall">Show all ' + list.length + '</a>';
@@ -2219,6 +2277,8 @@
       case 'goals': ui.sheet = 'goals'; ui.goalTab = 'goals'; renderSheet(); renderDock(); break;
       case 'reqtab': ui.sheet = 'goals'; ui.goalTab = 'req'; renderSheet(); renderDock(); break;
       case 'reqshow': { var rq2 = ((state.req && state.req.active) || []).filter(function (q) { return q.id === id; })[0]; if (rq2) { var rp = rq2.r / S.mScale(state, rq2.spot.y) * 2.5, ns = []; state.stations.forEach(function (s0) { if (s0.town === rq2.town) ns.push(s0); }); var near0 = ns.sort(function (a, b) { return Math.hypot(a.x - rq2.spot.x, a.y - rq2.spot.y) - Math.hypot(b.x - rq2.spot.x, b.y - rq2.spot.y); })[0]; var pts = [{ x: rq2.spot.x - rp, y: rq2.spot.y - rp }, { x: rq2.spot.x + rp, y: rq2.spot.y + rp }]; if (near0) pts.push(near0); fitGame(pts, true); } break; }
+      case 'jshow': { var JJ = state.req && state.req.jour; if (JJ) { var a0 = JJ.cities[JJ.step], b0 = JJ.cities[JJ.step + 1]; fitGame([a0, b0], true); } break; }
+      case 'jabandon': if (window.TGGoals && confirm('Give up this journey? Legs you built stay built; you get a new journey in about 10 days.')) { var ab = TGGoals.abandonJourney(state); if (ab) toast('Journey given up'); renderSheet(); scheduleSave(); } break;
       case 'reqdecline': if (window.TGGoals) { var dr = TGGoals.declineRequest(state, id); if (dr) toast(dr.town + ' takes note (mood −5)'); renderSheet(); scheduleSave(); } break;
       case 'gotoline': { var gl = +t.getAttribute('data-id'); if (S.lineById(state, gl)) selectLine(gl); break; }
       case 'undo':
