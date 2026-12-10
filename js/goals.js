@@ -850,7 +850,7 @@
   oneAch('net', 'matchday', '🏟', 'Matchday', 'A stop within 400 m of a stadium', function (state) { return lmServed(state).some(function (l) { return l.kind === 'stadium'; }); });
   oneAch('net', 'tourist10', '📸', 'Tourist trail', 'Stops near 10 landmarks', function (state) { return lmServed(state).length >= 10; });
   oneAch('net', 'tourist50', '🗽', 'Grand tour', 'Stops near 50 landmarks', function (state) { return lmServed(state).length >= 50; });
-  oneAch('fleet', 'full', '🚌', 'Full fleet', 'A line with 150 vehicles', function (state) { return achLine(state, function (L) { return L.vehicles >= S.BAL.maxVehicles; }); });
+  oneAch('fleet', 'full', '🚌', 'Full fleet', 'A line with 150 vehicles', function (state) { return achLine(state, function (L) { return L.vehicles >= 150; }); });
   oneAch('fleet', 'a380', '✈', 'Superjumbo', 'A plane line flying the A380', topTier('plane'));
   oneAch('fleet', 'bendy', '🪗', 'Double bendy', 'A bus line with double bendy buses', topTier('bus'));
   oneAch('fleet', 'cruise', '🛳', 'Cruise ferry', 'A ferry line with cruise ferries', topTier('ferry'));
@@ -908,7 +908,17 @@
      (same lines, shared stops or walking interchanges). Each town has a mood (0-100, starts at 50): done +15, missed -10, declined -5. */
   function ensureReq(state) {
     if (!state.req) state.req = { active: [], next: state.day + 3, mood: {}, done: 0, missed: 0, nid: 1 };
-    return state.req;
+    var R = state.req;
+    // v97: the first request ever (Radzyń Podlaski to Międzyrzec Podlaski) was connected before the history list existed: put it in once
+    if (!R.bf) {
+      R.bf = 1;
+      if (R.done && R.mood && R.mood['PL|Międzyrzec Podlaski'] !== undefined && !(R.hist || []).some(function (h) { return h.city === 'PL|Międzyrzec Podlaski' && h.result === 'done'; })) {
+        R.hist = R.hist || [];
+        R.hist.push({ id: 0, type: 'town', city: 'PL|Międzyrzec Podlaski', town: 'Międzyrzec Podlaski', cc: 'PL', place: 'Radzyń Podlaski', start: null, day: 1266, result: 'done', reward: 4400000, pop: 10571, km: 23.9 });
+      }
+    }
+    if (R.bf < 2) { R.bf = 2; (R.hist || []).forEach(function (h) { if (h.id === 0 && h.city === 'PL|Międzyrzec Podlaski' && h.day === null) h.day = 1266; }); }   // v98: connected on day 1266
+    return R;
   }
   function cityKey(s) { return s && s.town ? (s.cc || '') + '|' + s.town : null; }
   function logReq(state, r, result) {   // v94: past requests, newest first, up to 60
@@ -959,6 +969,7 @@
         var dCity = Infinity; C.stops.forEach(function (s0) { dCity = Math.min(dCity, distM(state, p, s0)); });
         if (dCity < lo || dCity > hi) return;
         for (var j = 0; j < all.length; j++) if (Math.abs(all[j].x - p.x) * ms < freeM && Math.abs(all[j].y - p.y) * ms < freeM && distM(state, p, all[j]) < freeM) return;
+        if (type === 'town' && partOfBigger(state, p, C, all, cities)) return;   // v95: a bigger city's own district is not a satellite town
         cand.push({ p: p, pop: c.pop, jobs: c.jobs, score: type === 'area' ? c.pop + c.jobs : c.pop, d: dCity });
       });
       if (!cand.length) continue;
@@ -969,6 +980,13 @@
         pop: Math.round(pick.pop), jobs: Math.round(pick.jobs), km: Math.round(pick.d / 100) / 10, start: state.day, deadline: state.day + days, reward: round5k(base * (type === 'area' ? 1.5 : 2.2)) };
     }
     return null;
+  }
+  // v95: the spot is closer to another town you serve that is bigger than the one asking (Paris's 20th arrondissement for Palaiseau)
+  function partOfBigger(state, p, C, all, cities) {
+    var best = null, bd = Infinity;
+    all.forEach(function (s0) { var d = distM(state, p, s0); if (d < bd) { bd = d; best = s0; } });
+    var k = best && cityKey(best);
+    return !!(k && k !== C.key && cities[k] && cities[k].stops.length > C.stops.length);
   }
   function reqProgress(state, r, groups) {
     var sMap = S.stationMap(state), near = [], cityGroups = {};
@@ -984,6 +1002,13 @@
     R.active.forEach(function (r) {
       groups = groups || netGroups(state);
       var p = reqProgress(state, r, groups);
+      if (!p.done && r.type === 'town' && !r.v) {   // v95: requests made before the check above are looked at once; a wrong one is withdrawn with no penalty
+        r.v = 1;
+        var sMap0 = S.stationMap(state), on0 = {}, cities0 = {}, all0 = [];
+        working(state).forEach(function (L) { if (L.vehicles > 0) L.stations.forEach(function (id) { on0[id] = 1; }); });
+        Object.keys(on0).forEach(function (id) { var s0 = sMap0.get(+id); if (!s0) return; all0.push(s0); var k = cityKey(s0); if (k) (cities0[k] = cities0[k] || { key: k, stops: [] }).stops.push(s0); });
+        if (cities0[r.city] && partOfBigger(state, r.spot, cities0[r.city], all0, cities0)) { logReq(state, r, 'withdrawn'); out.push({ type: 'reqWithdrawn', req: r }); return; }
+      }
       if (p.done) { state.balance += r.reward; setMood(state, r.city, 15); R.done++; logReq(state, r, 'done'); out.push({ type: 'reqDone', req: r }); return; }
       if (state.day > r.deadline) { setMood(state, r.city, -10); R.missed++; logReq(state, r, 'missed'); out.push({ type: 'reqMissed', req: r }); return; }
       keep.push(r);

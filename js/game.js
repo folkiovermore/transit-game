@@ -180,7 +180,24 @@
       ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#FFCB0D';
       ctx.fillText('Goal', p.x, p.y - r * pulse - 6);
     });
+    var onLineIds = {}; if (state.req && state.req.active && state.req.active.length) state.lines.forEach(function (L) { if (L.stations.length >= 2) L.stations.forEach(function (id) { onLineIds[id] = 1; }); });
     ((state.req && state.req.active) || []).forEach(function (r) {   // v93: city requests, purple
+      // v96: second circle on the asking town's nearest stop (what to connect to), its other stops dotted, and a dashed link between the two
+      var tStops = [], tBest = null, tbd = Infinity;
+      state.stations.forEach(function (s0) { if (s0.town === r.town && (s0.cc || '') === (r.cc || '') && onLineIds[s0.id]) { tStops.push(s0); var d0 = Math.hypot(s0.x - r.spot.x, s0.y - r.spot.y); if (d0 < tbd) { tbd = d0; tBest = s0; } } });
+      if (tBest) {
+        var q = toScreen(tBest), p0 = toScreen(r.spot);
+        ctx.strokeStyle = 'rgba(205,178,255,0.75)'; ctx.lineWidth = 2; ctx.setLineDash([2, 7]);
+        ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(q.x, q.y); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = 'rgba(176,124,255,0.85)';
+        tStops.forEach(function (s0) { var z = toScreen(s0); ctx.beginPath(); ctx.arc(z.x, z.y, 3.5, 0, 6.283); ctx.fill(); });
+        var qr = 20 + 2 * Math.sin(t * 2.5);
+        ctx.strokeStyle = '#B07CFF'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(q.x, q.y, qr, 0, 6.283); ctx.stroke();
+        ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'center';
+        var tl = '🏛 ' + r.town + ' network (nearest: ' + tBest.name + ')';
+        ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(20,21,23,0.85)'; ctx.strokeText(tl, q.x, q.y + qr + 15); ctx.fillStyle = '#CDB2FF'; ctx.fillText(tl, q.x, q.y + qr + 15);
+        ctx.textAlign = 'left';
+      }
       var p = toScreen(r.spot), rr = Math.max(12, r.r / S.mScale(state, r.spot.y) * V.s), pulse = 1 + 0.06 * Math.sin(t * 2.5);
       ctx.strokeStyle = '#B07CFF'; ctx.fillStyle = 'rgba(176,124,255,0.13)'; ctx.lineWidth = 2.5; ctx.setLineDash([8, 6]);
       ctx.beginPath(); ctx.arc(p.x, p.y, rr * pulse, 0, 6.283); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
@@ -973,8 +990,9 @@
       else if (ev.type === 'goalExpired') toast('Contract ran out: ' + ev.goal.title, 4200);
       else if (ev.type === 'event') toast((ev.event.good ? 'Good news: ' : 'Trouble: ') + ev.event.title, 5200);
       else if (ev.type === 'eventEnd') toast('Over: ' + ev.event.title, 3000);
-      else if (ev.type === 'reqNew') { pumpReqNames(); toast('🏛 New request from ' + ev.req.town + ': ' + (ev.req.type === 'area' ? 'a neighbourhood wants a stop' : 'a town nearby wants a link') + '. See Goals.', 5200); }
+      else if (ev.type === 'reqNew') { pumpReqNames(); toast('🏛 New request from ' + ev.req.town + ': ' + (ev.req.type === 'area' ? 'a neighbourhood wants a stop' : 'a town nearby wants a link') + '. See Goals › Requests.', 5200); }
       else if (ev.type === 'reqDone') toast('🏛 ' + ev.req.town + ' is pleased: ' + (ev.req.place || 'the request') + ' is connected. +' + fmt(ev.req.reward), 5200);
+      else if (ev.type === 'reqWithdrawn') toast('🏛 ' + ev.req.town + ' withdrew its request for ' + (ev.req.place || 'a link') + ': it is part of a bigger city. No mood lost.', 5200);
       else if (ev.type === 'reqMissed') toast('🏛 ' + ev.req.town + ' is disappointed: ' + (ev.req.place || 'the request') + ' was not connected in time', 5200);
       else if (ev.type === 'ach') toast('🏆 Achievement: ' + ev.ach.title + ' ' + ev.ach.icon, 5200);
       else if (ev.type === 'achBulk') toast('🏆 ' + ev.count + ' achievements unlocked from your progress so far. See Goals > Achievements.', 6500);
@@ -1239,7 +1257,7 @@
     var mood = window.TGGoals && TGGoals.moodOf ? TGGoals.moodOf(state, c.key) : 50;
     var h = head(flagOf(c.cc) + ' ' + esc(c.town), esc(c.country || '') + ' · council mood ' + moodFace(mood) + ' ' + mood + '/100', 'cities');
     var myReq = ((state.req && state.req.active) || []).filter(function (r) { return r.city === c.key; });
-    if (myReq.length) h += '<p class="small">🏛 <b>' + reqTitle(myReq[0]) + '</b> <a href="#" data-act="reqshow" data-id="' + myReq[0].id + '">Show on map</a> · <a href="#" data-act="goals">all requests</a></p>';
+    if (myReq.length) h += '<p class="small">🏛 <b>' + reqTitle(myReq[0]) + '</b> <a href="#" data-act="reqshow" data-id="' + myReq[0].id + '">Show on map</a> · <a href="#" data-act="reqtab">all requests</a></p>';
     var myHist = ((state.req && state.req.hist) || []).filter(function (r) { return r.city === c.key; });
     h += '<div class="stats"><div><b>' + num(c.pop) + '</b><span>residents near your stops</span></div><div><b>' + num(c.jobs) + '</b><span>jobs near your stops</span></div>' +
       '<div><b>' + num(c.from) + '</b><span>trips by people living here</span></div><div><b>' + num(c.to) + '</b><span>trips coming here</span></div>' +
@@ -1734,17 +1752,35 @@
         '<span class="lrow"><button type="button" class="btn small" data-act="reqshow" data-id="' + r.id + '">Show on map</button><span class="grow"></span><button type="button" class="btn small" data-act="reqdecline" data-id="' + r.id + '">Decline</button></span></div>';
     });
     if (R.done || R.missed || R.declined) h += '<div class="muted small">' + R.done + ' done · ' + R.missed + ' missed' + (R.declined ? ' · ' + R.declined + ' declined' : '') + '. Done: +15 town mood, missed: −10, declined: −5.</div>';
-    h += reqHistHtml(R.hist || [], ui.reqHistAll ? 60 : 5, true);
     return h;
   }
   function reqHistHtml(list, max, more) {   // v94: past requests
     if (!list.length) return '';
-    var icon = { done: '✅', missed: '❌', declined: '➖' };
+    var icon = { done: '✅', missed: '❌', declined: '➖', withdrawn: '↩️' };
     var h = '<div class="muted small" style="margin-top:8px"><b>Past requests</b></div><div class="reqhist">' + list.slice(0, max).map(function (r) {
       var what = r.type === 'area' ? 'A stop for ' + esc(r.place || 'a neighbourhood') : esc(r.place || 'A town nearby') + ' → ' + esc(r.town);
-      return '<div class="reqrow"><span>' + icon[r.result] + '</span><span class="cname"><b>' + what + '</b><span class="muted small">' + flagOf(r.cc) + ' ' + esc(r.town) + ' · ' + (r.result === 'done' ? 'connected' : r.result) + ' on day ' + r.day + ' (asked day ' + r.start + ')</span></span>' + (r.result === 'done' ? '<span class="pos small">+' + fmt(r.reward) + '</span>' : '') + '</div>';
+      return '<div class="reqrow"><span>' + icon[r.result] + '</span><span class="cname"><b>' + what + '</b><span class="muted small">' + flagOf(r.cc) + ' ' + esc(r.town) + ' · ' + (r.result === 'done' ? 'connected' : r.result) + (r.day === null ? ' before this list existed' : ' on day ' + r.day + (r.start === null || r.start === undefined ? '' : ' (asked day ' + r.start + ')')) + '</span></span>' + (r.result === 'done' ? '<span class="pos small">+' + fmt(r.reward) + '</span>' : '') + '</div>';
     }).join('') + '</div>';
     if (more && list.length > max) h += '<a href="#" class="small" data-act="reqhistall">Show all ' + list.length + '</a>';
+    return h;
+  }
+  function requestTownsHtml(T) {   // v96: which towns asked, which were connected and which were not
+    var R = T.ensureReq(state), hist = R.hist || [], f = ui.reqFilter || 'all', towns = {};
+    hist.forEach(function (r) { var t = towns[r.city] || (towns[r.city] = { town: r.town, cc: r.cc, done: 0, missed: 0, declined: 0, withdrawn: 0 }); t[r.result]++; });
+    R.active.forEach(function (r) { if (!towns[r.city]) towns[r.city] = { town: r.town, cc: r.cc, done: 0, missed: 0, declined: 0, withdrawn: 0 }; });
+    Object.keys(R.mood || {}).forEach(function (k) { if (!towns[k]) { var p = k.split('|'); towns[k] = { town: p[1], cc: p[0], done: 0, missed: 0, declined: 0, withdrawn: 0 }; } });
+    var keys = Object.keys(towns).sort(function (a, b) { return T.moodOf(state, b) - T.moodOf(state, a); });
+    var h = '';
+    if (keys.length) {
+      h += '<div class="muted small" style="margin-top:10px"><b>Towns that asked</b> (mood, connected / missed / declined)</div><div class="citylist">' + keys.map(function (k) {
+        var t = towns[k], md = T.moodOf(state, k), act = R.active.filter(function (r) { return r.city === k; }).length;
+        return '<button type="button" class="cityrow" data-act="city" data-key="' + esc(k) + '"><span class="flag">' + flagOf(t.cc) + '</span><span class="cname"><b>' + esc(t.town) + (act ? ' 🏛' : '') + '</b><span class="muted small">' + moodFace(md) + ' mood ' + md + '/100</span></span>' +
+          '<span class="cnum"><b>✅ ' + t.done + ' · ❌ ' + t.missed + ' · ➖ ' + t.declined + '</b>' + (t.withdrawn ? '<span class="muted small">↩️ ' + t.withdrawn + ' withdrawn</span>' : '') + '</span></button>';
+      }).join('') + '</div>';
+    }
+    var list = hist.filter(function (r) { return f === 'all' || (f === 'done' ? r.result === 'done' : r.result !== 'done'); });
+    h += '<div class="segrow" style="margin-top:10px">' + [['all', 'All'], ['done', 'Connected'], ['not', 'Not connected']].map(function (o) { return '<button type="button" class="seg' + (f === o[0] ? ' on' : '') + '" data-act="reqfilter" data-id="' + o[0] + '">' + o[1] + '</button>'; }).join('') + '</div>';
+    h += list.length ? reqHistHtml(list, ui.reqHistAll ? 60 : 15, true) : '<p class="muted small">' + (hist.length ? 'None here yet.' : 'Past requests show up here once they are connected, missed or declined.') + (R.done && !hist.length ? ' (Requests finished before this list existed only count in the totals.)' : '') + '</p>';
     return h;
   }
   function pumpReqNames() {   // the marker's place name (suburb, village or town) from OpenStreetMap
@@ -1757,11 +1793,14 @@
     var G = T.ensure(state), m = T.metrics(state), se = T.seasonOf(state.day);
     var h = head('Goals and events', 'Day ' + state.day + ' · ' + se.name + ' (' + se.note + ')');
     var al = T.achList ? T.achList(state) : [], ad = al.filter(function (a) { return a.day; }).length;
-    h += '<div class="segrow"><button type="button" class="seg' + (ui.goalTab !== 'ach' ? ' on' : '') + '" data-act="goaltab" data-id="goals">Goals</button>' +
-      '<button type="button" class="seg' + (ui.goalTab === 'ach' ? ' on' : '') + '" data-act="goaltab" data-id="ach">Achievements ' + ad + '/' + al.length + '</button></div>';
+    var RQ = T.ensureReq ? T.ensureReq(state) : { active: [] };
+    h += '<div class="segrow"><button type="button" class="seg' + (ui.goalTab !== 'ach' && ui.goalTab !== 'req' ? ' on' : '') + '" data-act="goaltab" data-id="goals">Goals</button>' +
+      '<button type="button" class="seg' + (ui.goalTab === 'req' ? ' on' : '') + '" data-act="goaltab" data-id="req">Requests' + (RQ.active.length ? ' 🏛' + RQ.active.length : '') + '</button>' +
+      '<button type="button" class="seg' + (ui.goalTab === 'ach' ? ' on' : '') + '" data-act="goaltab" data-id="ach">Badges ' + ad + '/' + al.length + '</button></div>';
     if (ui.goalTab === 'ach') return h + achHtml(T, al);
+    if (ui.goalTab === 'req') return h + requestsHtml(T) + requestTownsHtml(T);   // v96: requests have their own tab
     var labels = { build: 'Build', numbers: 'Numbers', contract: 'Contract', challenge: 'Challenge' };
-    h += requestsHtml(T);
+    if (RQ.active.length) h += '<div class="card muted small reqcard" data-act="goaltab" data-id="req" style="cursor:pointer">🏛 ' + RQ.active.length + (RQ.active.length === 1 ? ' city request' : ' city requests') + ' waiting: ' + RQ.active.map(function (r) { return esc(r.town); }).join(', ') + ' ›</div>';
     h += '<div class="muted small"><b>Active goals</b>, paid when done</div>';
     G.active.forEach(function (g) {
       var p = T.progress(state, g, m);
@@ -2143,7 +2182,9 @@
       case 'cityof': { var cs = S.stationMap(state).get(id); if (cs) { ui.cityKey = cityKey(cs); ui.sheet = 'city'; renderSheet(); } break; }
       case 'undo': doUndo(); break;
       case 'reqhistall': ui.reqHistAll = true; renderSheet(); break;
+      case 'reqfilter': ui.reqFilter = t.getAttribute('data-id'); renderSheet(); break;
       case 'goals': ui.sheet = 'goals'; ui.goalTab = 'goals'; renderSheet(); renderDock(); break;
+      case 'reqtab': ui.sheet = 'goals'; ui.goalTab = 'req'; renderSheet(); renderDock(); break;
       case 'reqshow': { var rq2 = ((state.req && state.req.active) || []).filter(function (q) { return q.id === id; })[0]; if (rq2) { var rp = rq2.r / S.mScale(state, rq2.spot.y) * 2.5, ns = []; state.stations.forEach(function (s0) { if (s0.town === rq2.town) ns.push(s0); }); var near0 = ns.sort(function (a, b) { return Math.hypot(a.x - rq2.spot.x, a.y - rq2.spot.y) - Math.hypot(b.x - rq2.spot.x, b.y - rq2.spot.y); })[0]; var pts = [{ x: rq2.spot.x - rp, y: rq2.spot.y - rp }, { x: rq2.spot.x + rp, y: rq2.spot.y + rp }]; if (near0) pts.push(near0); fitGame(pts, true); } break; }
       case 'reqdecline': if (window.TGGoals) { var dr = TGGoals.declineRequest(state, id); if (dr) toast(dr.town + ' takes note (mood −5)'); renderSheet(); scheduleSave(); } break;
       case 'gotoline': { var gl = +t.getAttribute('data-id'); if (S.lineById(state, gl)) selectLine(gl); break; }

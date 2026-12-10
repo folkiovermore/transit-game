@@ -77,7 +77,7 @@
     walkSpeed: 80,       // metres a minute, about 5 km/h
     waitMin: 4,
     minStationGapM: 40,
-    maxVehicles: 150,
+    maxVehicles: 250,   // v96: was 150
     bankruptDays: 3,
     maxBlocks: 1500,
     growthCap: 2,              // a block can grow to this many times its size when it appeared (2 = doubles at most)
