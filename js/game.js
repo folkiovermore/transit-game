@@ -2592,7 +2592,7 @@
       { s: 20, n: 40, w: 100, e: 142 },         // eastern Asia
       { s: -8, n: 20, w: 96, e: 125 }           // south-east Asia
     ] },
-    { url: 'https://ovp.dresel.systems/api-na/interpreter', boxes: [{ s: 19, n: 50, w: -125, e: -88 }, { s: 30.5, n: 50, w: -88.5, e: -66 }, { s: 24.5, n: 30.6, w: -83, e: -80 }] },   // v81: also the Midwest, the east coast and Florida (keeping clear of the Bahamas and Cuba)   // Mexico and the USA
+    { url: 'https://ovp.dresel.systems/api-na/interpreter', boxes: [{ s: 19, n: 50, w: -125, e: -88 }, { s: 30.5, n: 50, w: -88.5, e: -66 }, { s: 24.5, n: 30.6, w: -83, e: -80 }, { s: 18.6, n: 22.5, w: -160.6, e: -154.6 }] },   // v122: also Hawaii   // v81: also the Midwest, the east coast and Florida (keeping clear of the Bahamas and Cuba)   // Mexico and the USA
     // v79: Africa, South America and Oceania. Again cautious rectangles that stay clear of other continents (Spain, Sinai, Yemen, Panama, New Guinea).
     { url: 'https://ovp.dresel.systems/api-af/interpreter', boxes: [
       { s: 20, n: 35.6, w: -17.5, e: 11 },      // Morocco, Algeria, Tunisia
@@ -2634,7 +2634,8 @@
     var hook = null, startAt = nextServer++;
     function drop() { var i = skipHooks.indexOf(hook); if (i >= 0) skipHooks.splice(i, 1); }
     var prom = new Promise(function (resolve, reject) {
-      var ctls = [], timers = [], finished = false, failed = 0, started = 0, reason = '';
+      var ctls = [], timers = [], finished = false, failed = 0, started = 0, reason = '', emptyHold = null;
+      var landData = /landuse/.test(query);   // v122: a homes-and-jobs query (not landmarks, stops or ferries)
       hook = function () { if (finished) return; finished = true; stopAll(); reject(new Error('skipped')); };
       skipHooks.push(hook);
       if (skipping) { hook(); return; }
@@ -2646,7 +2647,7 @@
         failed++; reason = why || reason;
         if (finished) return;
         if (started < SRV.length) launch();                  // a server answered badly: try the next at once
-        else if (failed >= started) { finished = true; stopAll(); reject(new Error(reason || 'failed')); }
+        else if (failed >= started) { finished = true; stopAll(); if (emptyHold) resolve(emptyHold); else reject(new Error(reason || 'failed')); }   // v122: nobody else answered: the regional server's empty answer stands
       }
       function launch() {
         var i = started++;
@@ -2654,7 +2655,7 @@
         if (ctl) ctls.push(ctl);
         var t = setTimeout(function () { if (ctl) try { ctl.abort(); } catch (e) { /* ignore */ } }, timeoutMs);
         timers.push(t);
-        var surl = SRV[(startAt + i) % SRV.length].url, host = surl.replace(/^https:\/\//, '').replace(/\/interpreter$/, '').replace(/\/api$/, '');   // v80: keep the path so the continent servers can be told apart
+        var srv = SRV[(startAt + i) % SRV.length], surl = srv.url, host = surl.replace(/^https:\/\//, '').replace(/\/interpreter$/, '').replace(/\/api$/, '');   // v80: keep the path so the continent servers can be told apart
         note('ask', host);
         fetch(surl, {
           method: 'POST', body: 'data=' + encodeURIComponent(query),
@@ -2673,6 +2674,8 @@
         }).then(function (json) {
           if (json && json.remark && /error|timed out|out of memory/i.test(json.remark)) throw new Error('too heavy for the server');
           if (finished) return;
+          // v122: a regional server that finds nothing may simply not have that area: keep its answer and ask the others first
+          if (landData && srv.boxes && json && json.elements && !json.elements.length && SRV.length > 1) { emptyHold = json; throw new Error('no data from the regional server, asking the others'); }
           finished = true; stopAll(ctl); resolve(json);
         }).catch(function (e) {
           clearTimeout(t);
