@@ -286,6 +286,18 @@
   }
 
   /* ---------- the daily network calculation ---------- */
+  var MIN_OD_TRIPS = 0.01, LONG_CUT = 10, netCache = null;
+  function netSig(state, fx, lines, sMap) {   // everything the trips and routes depend on, but not vehicles or vehicle types
+    var parts = [state.day, state.blocks.length, state.wsz, fx.demand, JSON.stringify(fx.spots || []), Object.keys(fx.closed || {}).sort().join(','), Object.keys(fx.strike || {}).sort().join(',')];
+    var seen = {};
+    lines.forEach(function (L) {
+      parts.push(L.id + ':' + L.mode + ':' + L.stations.join(','));
+      L.stations.forEach(function (id) { if (seen[id]) return; seen[id] = 1; var q = sMap.get(id); if (q) parts.push(id + '@' + Math.round(q.x * 10) + ',' + Math.round(q.y * 10)); });
+    });
+    var pop = 0; for (var i = 0; i < state.blocks.length; i += 97) pop += state.blocks[i].pop + state.blocks[i].jobs;   // a sample, in case homes change without the day changing
+    parts.push(Math.round(pop));
+    return parts.join('|');
+  }
   function computeNetwork(state) {
     var sMap = stationMap(state);
     var fx = getFx(state);
@@ -336,6 +348,13 @@
         if (x !== y) addEdge(list[x], list[y], BAL.transferMin, null);
       }
     });
+    // v123: who travels where and by which route does not depend on vehicles (waits are a fixed 4 minutes), so when only vehicles or
+    // vehicle types changed since the last calculation (same day, same homes and jobs, same lines, stops and events) the routes are reused
+    // and only capacity, riders and money are worked out again: adding vehicles is then near instant instead of a full recalculation.
+    var sig = netSig(state, fx, lines, sMap), NB = state.blocks.length, captured = 0, walks, homeSt, potential, routes, flows;
+    var C = netCache && netCache.sig === sig ? netCache : null;
+    if (C) { walks = C.walks; homeSt = C.homeSt; potential = C.potential; routes = C.routes; flows = C.flows; }
+    else {
     // walking between stops that are close together: a change of line with a short walk on top
     var walks = walkLinks(state, sMap, lines.filter(function (L) { return !fx.strike[L.id]; }));
     walks.forEach(function (wl) {
@@ -438,7 +457,8 @@
       popAt.forEach(function (pop, so) {
         var a = sMap.get(so); if (!a) return;
         var Z = 0;
-        far.forEach(function (c) { var d = distM(a.x, a.y, c.x, c.y); if (d >= BAL.longMinM) Z += c.w * Math.exp(-d / BAL.longGravityM); });
+        var cut = LONG_CUT * BAL.longGravityM / mScale(state, a.y) * 1.2;   // v123: cells further than 10x the fall-off add under 0.005%: skipped before any maths
+        far.forEach(function (c) { if (c.x - a.x > cut || a.x - c.x > cut || c.y - a.y > cut || a.y - c.y > cut) return; var d = distM(a.x, a.y, c.x, c.y); if (d >= BAL.longMinM) Z += c.w * Math.exp(-d / BAL.longGravityM); });
         if (Z <= 0) return;
         var trips = pop * BAL.longRate * fx.demand;
         attrAt.forEach(function (attr, sd) {
@@ -502,17 +522,26 @@
     var originCache = new Map();
     function dijkstra(so) {
       if (originCache.has(so)) return originCache.get(so);
-      var n = nodes.length, dist = new Array(n).fill(Infinity), prev = new Array(n).fill(-1), prevEdge = new Array(n).fill(null), done = new Array(n).fill(false);
-      (atStation.get(so) || []).forEach(function (i) { dist[i] = BAL.waitMin; });
-      for (;;) {
-        var u = -1, best = Infinity;
-        for (var i = 0; i < n; i++) if (!done[i] && dist[i] < best) { best = dist[i]; u = i; }
-        if (u < 0) break;
-        done[u] = true;
+      var n = nodes.length, dist = new Array(n).fill(Infinity), prev = new Array(n).fill(-1), prevEdge = new Array(n).fill(null), done = new Uint8Array(n);
+      // v123: a binary heap instead of scanning every node for the nearest one (same shortest times, far fewer steps)
+      var hk = [], hv = [];
+      // ordered by time, then by node number: the same order the old scan took nodes in, so equal-time routes are chosen as before
+      function less(k1, v1, k2, v2) { return k1 < k2 || (k1 === k2 && v1 < v2); }
+      function push(key, v) { var i = hk.length; hk.push(key); hv.push(v); while (i > 0) { var pi = (i - 1) >> 1; if (!less(key, v, hk[pi], hv[pi])) break; hk[i] = hk[pi]; hv[i] = hv[pi]; i = pi; } hk[i] = key; hv[i] = v; }
+      function pop() {
+        var top = hv[0], lk = hk.pop(), lv = hv.pop(), m = hk.length;
+        if (m) { var i = 0; for (;;) { var l = 2 * i + 1, r = l + 1, ck = lk, cv = lv, c = -1; if (l < m && less(hk[l], hv[l], ck, cv)) { c = l; ck = hk[l]; cv = hv[l]; } if (r < m && less(hk[r], hv[r], ck, cv)) { c = r; } if (c < 0) break; hk[i] = hk[c]; hv[i] = hv[c]; i = c; } hk[i] = lk; hv[i] = lv; }
+        return top;
+      }
+      (atStation.get(so) || []).forEach(function (i) { dist[i] = BAL.waitMin; push(BAL.waitMin, i); });
+      while (hk.length) {
+        var du = hk[0], u = pop();
+        if (done[u] || du > dist[u]) continue;
+        done[u] = 1;
         var list = adj[u];
         for (var k = 0; k < list.length; k++) {
           var e = list[k], nd = dist[u] + e.w;
-          if (nd < dist[e.to]) { dist[e.to] = nd; prev[e.to] = u; prevEdge[e.to] = e.edge; }
+          if (nd < dist[e.to]) { dist[e.to] = nd; prev[e.to] = u; prevEdge[e.to] = e.edge; push(nd, e.to); }
         }
       }
       var res = { dist: dist, prev: prev, prevEdge: prevEdge };
@@ -523,6 +552,9 @@
     var routes = [];
     var flows = new Map();
     od.forEach(function (trips, key) {
+      // v123: pairs with under 0.01 trips a day are left out: on the day-1551 save they were 3 in 4 of the 615,000 pairs (long-distance
+      // and air demand join every station to every other) but 0.009% of the trips, and routing them was most of the calculation
+      if (trips < MIN_OD_TRIPS) return;
       var parts = key.split('|'), so = +parts[0], sd = +parts[1];
       var res = dijkstra(so);
       var bestNode = -1, bd = Infinity;
@@ -540,6 +572,8 @@
       });
     });
 
+    netCache = { sig: sig, walks: walks, homeSt: homeSt, potential: potential, routes: routes, flows: flows };
+    }   // end of the part that v123 reuses
     var ratio = new Map();
     flows.forEach(function (f, k) {
       var lid = +k.split(':')[0];
