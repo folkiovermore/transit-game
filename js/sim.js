@@ -206,13 +206,40 @@
     best.forEach(function (cm, id) { var s = sMap.get(id); if (s) out.push({ id: id, x: s.x, y: s.y, r: cm / mScale(state, s.y) }); });
     return out;
   }
+  /* v114: a grid over the reach list (built once per list, kept on it), so finding a block's nearest stop looks at the stops around it
+     instead of every stop: about 170 million checks a day became a few million on the day-1437 save. Stops with a reach wider than
+     a grid cell (airports, 25 km) are kept in a short list that is always checked. */
+  function reachIndex(reach) {
+    if (reach._idx) return reach._idx;
+    var big = [], small = [], maxR = 0;
+    reach.forEach(function (R) { if (R.r > 2000) big.push(R); else { small.push(R); if (R.r > maxR) maxR = R.r; } });
+    var cell = Math.max(64, maxR), grid = new Map();
+    small.forEach(function (R) {
+      var k = Math.floor(R.x / cell) + ',' + Math.floor(R.y / cell), a = grid.get(k);
+      if (!a) grid.set(k, a = []);
+      a.push(R);
+    });
+    var idx = { cell: cell, grid: grid, big: big };
+    try { Object.defineProperty(reach, '_idx', { value: idx, enumerable: false }); } catch (e) { reach._idx = idx; }
+    return idx;
+  }
   function nearestReach(b, reach) {
     var best = null, bd = Infinity, bxx = b.x, byy = b.y;
-    for (var i = 0; i < reach.length; i++) {
-      var R = reach[i], dx = bxx - R.x, dy = byy - R.y;
-      if (dx > R.r || dx < -R.r || dy > R.r || dy < -R.r) continue;
+    function test(R) {
+      var dx = bxx - R.x, dy = byy - R.y;
+      if (dx > R.r || dx < -R.r || dy > R.r || dy < -R.r) return;
       var d = Math.sqrt(dx * dx + dy * dy);
-      if (d <= R.r && d < bd) { bd = d; best = R.id; }
+      if (d <= R.r && (d < bd || (d === bd && best !== null && R._o < bestO))) { bd = d; best = R.id; bestO = R._o; }
+    }
+    var bestO = 0;
+    if (reach.length < 40) { for (var i = 0; i < reach.length; i++) { reach[i]._o = i; test(reach[i]); } return best; }
+    var I = reachIndex(reach);
+    if (reach[0]._o === undefined) reach.forEach(function (R, j) { R._o = j; });   // list order breaks ties, as the plain loop did
+    for (var j = 0; j < I.big.length; j++) test(I.big[j]);
+    var cx = Math.floor(bxx / I.cell), cy = Math.floor(byy / I.cell);
+    for (var gx = cx - 1; gx <= cx + 1; gx++) for (var gy = cy - 1; gy <= cy + 1; gy++) {
+      var a = I.grid.get(gx + ',' + gy); if (!a) continue;
+      for (var k = 0; k < a.length; k++) test(a[k]);
     }
     return best;
   }
@@ -1155,7 +1182,7 @@
     TIERS: TIERS, tierOf: tierOf, baseTier: baseTier, vehCap: vehCap, vehPrice: vehPrice, vehDay: vehDay, setTier: setTier, tierSwitchCost: tierSwitchCost,
     createBranch: createBranch, samplePassenger: samplePassenger, networkTimes: networkTimes, sharedWithParent: sharedWithParent, fixLineColor: fixLineColor, isLoop: isLoop, stopCount: stopCount, openLoop: openLoop, walkLinks: walkLinks,
     lineLenPx: lineLenPx, roundTripHours: roundTripHours, peakCapacity: peakCapacity, stopCost: stopCost,
-    fmtMoney: fmtMoney, reachList: reachList, setHooks: function (h) { HOOKS = h || {}; }, getFx: getFx
+    fmtMoney: fmtMoney, reachList: reachList, nearestReach: nearestReach, setHooks: function (h) { HOOKS = h || {}; }, getFx: getFx
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TGSim = api;

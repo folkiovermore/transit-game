@@ -115,18 +115,48 @@
     ctx.stroke();
   }
 
+  /* v114: the heat map is drawn into its own canvas and reused while the view and the day stay the same (it used to redraw every block
+     every frame); when it is redrawn, only blocks in the grid cells on screen are looked at. */
+  var heatCv = null, heatKey = '', blockGrid = null, BG_CELL = 2048;
+  function blockIndex() {
+    if (blockGrid && blockGrid.n === state.blocks.length && blockGrid.st === state) return blockGrid;
+    var g = new Map();
+    state.blocks.forEach(function (b) { var k = Math.floor(b.x / BG_CELL) + ',' + Math.floor(b.y / BG_CELL), a = g.get(k); if (!a) g.set(k, a = []); a.push(b); });
+    blockGrid = { n: state.blocks.length, st: state, g: g };
+    return blockGrid;
+  }
   function drawBlocks() {
     if (!ui.showDemand) return;
     if (ui.view.chunks) drawChunks();
-    ctx.globalCompositeOperation = 'lighter';
-    state.blocks.forEach(function (b) {
-      var p = toScreen(b);
-      if (p.x < -90 || p.y < -90 || p.x > V.w + 90 || p.y > V.h + 90) return;
+    var key = [V.cx, V.cy, V.s, V.w, V.h, OX, state.blocks.length, state.day, dpr].join('|');
+    if (!heatCv) heatCv = document.createElement('canvas');
+    var W = Math.round(V.w * dpr), H = Math.round(V.h * dpr);
+    if (key !== heatKey || heatCv.width !== W || heatCv.height !== H) {
+      heatKey = key;
+      if (heatCv.width !== W || heatCv.height !== H) { heatCv.width = W; heatCv.height = H; }
+      var hc = heatCv.getContext('2d');
+      hc.setTransform(dpr, 0, 0, dpr, 0, 0); hc.clearRect(0, 0, V.w, V.h);
+      hc.globalCompositeOperation = 'lighter';
+      var I = blockIndex(), pad = 90 / V.s, gx0 = Math.floor((V.cx - OX - V.w / 2 / V.s - pad) / BG_CELL), gx1 = Math.floor((V.cx - OX + V.w / 2 / V.s + pad) / BG_CELL),
+        gy0 = Math.floor((V.cy - V.h / 2 / V.s - pad) / BG_CELL), gy1 = Math.floor((V.cy + V.h / 2 / V.s + pad) / BG_CELL);
+      var sx = V.w / 2 - (V.cx - OX) * V.s, sy = V.h / 2 - V.cy * V.s, home = heatSprite('home'), job = heatSprite('job');
+      if ((gx1 - gx0 + 1) * (gy1 - gy0 + 1) > I.g.size) {   // zoomed far out: walk the cells there are
+        I.g.forEach(function (a) { drawHeat(hc, a, sx, sy, home, job); });
+      } else {
+        for (var gx = gx0; gx <= gx1; gx++) for (var gy = gy0; gy <= gy1; gy++) { var a = I.g.get(gx + ',' + gy); if (a) drawHeat(hc, a, sx, sy, home, job); }
+      }
+      hc.globalAlpha = 1; hc.globalCompositeOperation = 'source-over';
+    }
+    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = 'lighter'; ctx.drawImage(heatCv, 0, 0); ctx.restore();
+  }
+  function drawHeat(hc, a, sx, sy, home, job) {
+    for (var i = 0; i < a.length; i++) {
+      var b = a[i], px = b.x * V.s + sx, py = b.y * V.s + sy;
+      if (px < -90 || py < -90 || px > V.w + 90 || py > V.h + 90) continue;
       var rp = Math.sqrt(b.pop) * 2.3 * V.s, rj = Math.sqrt(b.jobs) * 2.3 * V.s;
-      if (rp > 1) { ctx.globalAlpha = Math.min(0.5, 0.10 + Math.sqrt(b.pop) / 110); ctx.drawImage(heatSprite('home'), p.x - rp, p.y - rp, rp * 2, rp * 2); }
-      if (rj > 1) { ctx.globalAlpha = Math.min(0.55, 0.12 + Math.sqrt(b.jobs) / 100); ctx.drawImage(heatSprite('job'), p.x - rj, p.y - rj, rj * 2, rj * 2); }
-    });
-    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+      if (rp > 1) { hc.globalAlpha = Math.min(0.5, 0.10 + Math.sqrt(b.pop) / 110); hc.drawImage(home, px - rp, py - rp, rp * 2, rp * 2); }
+      if (rj > 1) { hc.globalAlpha = Math.min(0.55, 0.12 + Math.sqrt(b.jobs) / 100); hc.drawImage(job, px - rj, py - rj, rj * 2, rj * 2); }
+    }
   }
 
   /* Heat map: each block is a soft glow, and glows add up where blocks overlap. */
@@ -200,6 +230,7 @@
 
   function freshN(r) { var p = TGGoals.reqProgress(state, r); return p.done ? 'done' : p.text.split(' stops')[0] + ' stops'; }
   /* contract markers and event areas */
+  var nnCache = {};
   function drawMarkers() {
     if (!ui.view.markers || !window.TGGoals || !state.goals) return;
     var t = (typeof performance !== 'undefined' ? performance.now() : Date.now()) / 1000;
@@ -258,7 +289,9 @@
       // v96: second circle on the asking town's nearest stop (what to connect to), its other stops dotted, and a dashed link between the two
       var tStops = [], tBest = null, tbd = Infinity;
       state.stations.forEach(function (s0) { if (s0.town === r.town && (s0.cc || '') === (r.cc || '') && onLineIds[s0.id]) { tStops.push(s0); var d0 = Math.hypot(s0.x - r.spot.x, s0.y - r.spot.y); if (d0 < tbd) { tbd = d0; tBest = s0; } } });
-      var nn = TGGoals.reqNearest ? TGGoals.reqNearest(state, r, reqGroups || (reqGroups = TGGoals.netGroups(state))) : null;   // v102: nearest stop joined to the town's network, not only stops named after the town
+      var nc = nnCache[r.id], now0 = Date.now(), nn;   // v114: worked out at most every 2 s, not every frame
+      if (nc && now0 - nc.t < 2000 && nc.st === state) nn = nc.nn;
+      else { nn = TGGoals.reqNearest ? TGGoals.reqNearest(state, r, reqGroups || (reqGroups = TGGoals.netGroups(state))) : null; nnCache[r.id] = { t: now0, nn: nn, st: state }; }   // v102: nearest stop joined to the town's network, not only stops named after the town
       if (nn) tBest = nn.stop;
       if (r.type === 'feeder' || r.type === 'fresh') tBest = null;   // v106: nothing to join to: the marker is the whole request
       if (tBest) {
@@ -359,14 +392,15 @@
       var loop = S.isLoop(L);
       var load = state.stats && state.stats.lines[L.id] ? Math.min(1, state.stats.lines[L.id].load) : 0;
       if (!ui.view.vehicles || !lineShown(L)) return;
-      var nDraw = Math.min(L.vehicles, 60);   // big fleets are drawn as at most 60 vehicles per line, evenly spread, to keep the map smooth
+      var nDraw = Math.min(L.vehicles, V.s < 0.05 ? 15 : V.s < 0.2 ? 30 : 60);   // v114: fewer when zoomed far out, where they are specks   // big fleets are drawn as at most 60 vehicles per line, evenly spread, to keep the map smooth
       for (var i = 0; i < nDraw; i++) {
         var ph = ((g.t + i / nDraw) % 1 + 1) % 1, u, back;
         if (loop) { var p2 = (ph * 2) % 1; back = i % 2 === 1; u = back ? 1 - p2 : p2; }   // loops: vehicles go round, half of them each way
         else { back = ph >= 0.5; u = ph < 0.5 ? ph * 2 : 2 - ph * 2; }
         var pt = R.pointAlong(g.path, u * g.len);
-        var ang = pt.ang + (back ? Math.PI : 0);
         var p = toScreen(pt);
+        if (p.x < -60 || p.y < -60 || p.x > V.w + 60 || p.y > V.h + 60) continue;   // v114: off screen, nothing to draw
+        var ang = pt.ang + (back ? Math.PI : 0);
         var len = lw * (m.vlen || 2.8) * (S.tierOf(L).len || 1), wid = lw * 1.3;
         ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(ang);
         drawVehicleShape(L.mode, len, wid, L.color, load);
@@ -1143,8 +1177,8 @@
     var events = S.endDay(state, { later: calc.ok });
     handleEvents(events); undoMark();
     if (state.balance < 0 && !state.over) toast('You are in debt. ' + (BAL.bankruptDays - state.negDays) + ' more day(s) and you go bankrupt', 4200);
-    if (calc.ok) requestStats(function () { if (window.TGGoals) handleEvents(TGGoals.check(state)); undoMark(); save(); });   // the new day's numbers come from the worker, then the goals are checked
-    else save();
+    if (calc.ok) requestStats(function () { if (window.TGGoals) handleEvents(TGGoals.check(state)); undoMark(); daySave(); });   // the new day's numbers come from the worker, then the goals are checked
+    else daySave();
     updateHud(); renderSheet();
   }
 
@@ -2475,6 +2509,10 @@
       });
     });
   }
+  // v114: the end-of-day save at most once every 30 s: at 8x speed a day ends every few seconds, and writing a big save (11 MB) briefly
+  // freezes the map. Changes you make and leaving or hiding the game still save at once.
+  var lastDaySave = 0;
+  function daySave() { var now = Date.now(); if (now - lastDaySave < 30000) return; lastDaySave = now; save(); }
   function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(save, 600); }
 
   /* ---------- new game and start screen ---------- */
