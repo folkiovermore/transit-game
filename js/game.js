@@ -2183,6 +2183,7 @@
   function sheetLines() {
     var h = head('Lines', state.lines.length ? '' : 'You have no lines yet'), v = lv();
     h += linesTabs('lines');
+    h += '<button type="button" class="btn big dashed" data-act="newline">+ New line</button>';   // v115: at the top, not below 70+ lines
     if (state.lines.length >= 2) {
       var modes = {}; state.lines.forEach(function (L) { modes[L.mode] = true; });
       var opt = function (list, cur) { return list.map(function (o) { return '<option value="' + o[0] + '"' + (o[0] === cur ? ' selected' : '') + '>' + o[1] + '</option>'; }).join(''); };
@@ -2199,7 +2200,6 @@
         (countryList.length > 1 ? '<div class="lfrow"><label>Country<select data-lv="country">' + opt(countryList, v.country) + '</select></label></div>' : '') + '</div>';
     }
     h += '<div id="lineList" class="lineList">' + lineListHtml() + '</div>';
-    h += '<button type="button" class="btn big dashed" data-act="newline">+ New line</button>';
     return h;
   }
 

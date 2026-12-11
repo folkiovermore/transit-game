@@ -70,7 +70,7 @@ button { font-family: inherit; color: inherit; }
 .btn.primary { background: #F2F2F2; color: #25272A; border-color: #F2F2F2; font-weight: 700; }
 .btn.danger { color: var(--neg); }
 .btn.small { height: 40px; padding: 0 12px; }
-.btn.big { width: 100%; height: 52px; font-size: 16px; }
+.btn.big { width: 100%; height: 52px; font-size: 16px; flex-shrink: 0; }   /* v115: a full-height sheet must not squeeze big buttons */
 .btn.dashed { border: 2px dashed #6B7076; }
 .btn:disabled { opacity: 0.5; cursor: default; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
