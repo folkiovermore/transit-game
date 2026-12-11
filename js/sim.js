@@ -677,6 +677,7 @@
   /* ---------- player actions: each returns {ok, msg} ---------- */
   function fmtMoney(v) {
     var a = Math.abs(v), s = v < 0 ? '-' : '';
+    if (a >= 1e9) return s + '€' + (a / 1e9).toFixed(a >= 1e11 ? 0 : a >= 1e10 ? 1 : 2) + 'B';   // v118: €39.3B, not €39262.7M
     if (a >= 1e6) return s + '€' + (a / 1e6).toFixed(a >= 1e7 ? 1 : 2) + 'M';
     if (a >= 1e3) return s + '€' + Math.round(a / 1e3) + 'k';
     return s + '€' + Math.round(a);

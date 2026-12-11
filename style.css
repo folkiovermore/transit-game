@@ -57,8 +57,10 @@ button { font-family: inherit; color: inherit; }
 .bar > span { display: block; height: 6px; }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
 .stats > div { background: #2a2c2f; border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
-.stats b { font-size: 18px; }
+.stats b { font-size: 17px; }
 .stats span { font-size: 12px; color: var(--muted); }
+.stats b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }   /* v118: a long number never spills out of its tile */
+.stats .statlink { background: #34373b; border: 1px solid #4a4e53; border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; text-align: left; color: inherit; font: inherit; cursor: pointer; }
 .stepper { display: flex; align-items: center; gap: 10px; }
 .vinput { width: 64px; height: 44px; text-align: center; font-size: 20px; font-weight: 700; color: inherit; background: transparent; border: 1px solid #6B7076; border-radius: 10px; -moz-appearance: textfield; }
 .vinput::-webkit-outer-spin-button, .vinput::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
@@ -97,6 +99,7 @@ p.muted { margin: 0; line-height: 1.45; }
 }
 @media (min-width: 900px) {
   .sheet { left: auto; right: 16px; top: 84px; bottom: 110px; width: 390px; max-height: none; }
+  .sheet:not(.hidden) ~ .legend:not(.hidden) { display: flex; right: 422px; }   /* v118: wide screens: the legend moves left of the panel */
   .toast { bottom: calc(var(--safe-b) + 110px); }
 }
 @media (max-width: 440px) { .dock { gap: 6px; } .dockbtn { width: 62px; } }
@@ -114,6 +117,7 @@ body.dimtiles .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightne
 .leaflet-control-scale-line { background: rgba(20,22,24,0.75) !important; color: #E9E9E9 !important; border-color: #E9E9E9 !important; font-size: 12px; }
 .legend { position: absolute; z-index: 11; right: 12px; bottom: calc(var(--safe-b) + 100px); width: 220px; padding: 10px 12px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
 .legend.hidden { display: none; }
+.sheet:not(.hidden) ~ .legend { display: none; }   /* v118: an open panel is not covered by the legend (phones: hidden while a panel is open) */
 .legend .lg { display: flex; align-items: center; gap: 8px; }
 .legend .muted { color: var(--muted); display: block; }
 .lgdot { width: 14px; height: 14px; border-radius: 50%; flex: none; }

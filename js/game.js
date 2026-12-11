@@ -14,6 +14,7 @@
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function fmt(v) { return S.fmtMoney(v); }
   function num(v) { return Math.round(v).toLocaleString('en-IE'); }
+  function big(v) { var a = Math.abs(v); return a >= 1e9 ? (v / 1e9).toFixed(a >= 1e10 ? 1 : 2) + ' bn' : a >= 1e7 ? (v / 1e6).toFixed(1) + 'M' : num(v); }   // v118: short form for tiles
 
   var map, canvas, ctx, dpr = 1;
   var state = null, centerPx = null;
@@ -1292,7 +1293,7 @@
 
   function lineRaw(L) { return L.name || (COLOR_NAMES[L.color] ? COLOR_NAMES[L.color] + ' line' : 'Line ' + (L.n || L.id)); }
   function lineName(L) { return esc(lineRaw(L)); }
-  function profitHtml(v) { return '<span class="' + (v < 0 ? 'neg' : 'pos') + '">' + (v < 0 ? '−' : '+') + ' ' + fmt(Math.abs(v)) + '</span>'; }
+  function profitHtml(v) { return '<span class="' + (v < 0 ? 'neg' : 'pos') + '">' + (v < 0 ? '−' : '+') + fmt(Math.abs(v)) + '</span>'; }   // v118: no space after the sign, so it fits a tile
 
   /* ---------- v86: follow a passenger ---------- */
   function fmtMin(m) { m = Math.max(1, Math.round(m)); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60 ? (m % 60) + ' min' : ''); }
@@ -1852,19 +1853,20 @@
     var cov = S.coverage(state), vehicles = 0, km = 0, working = 0;
     state.lines.forEach(function (L) { vehicles += L.vehicles; km += S.lineLenM(state, L) / 1000; if (L.stations.length >= 2) working++; });
     var h = head('Network stats', 'Day ' + state.day);
-    h += '<div class="btnrow"><button type="button" class="btn primary" data-act="cities">Cities</button></div>';
     h += '<div class="stats">' +
       '<div><b>' + fmt(state.balance) + '</b><span>balance</span></div>' +
       '<div><b>' + num(st.riders) + '</b><span>riders / day</span></div>' +
       '<div><b>' + profitHtml(st.profit) + '</b><span>profit / day</span></div>' +
       '<div><b>' + fmt(st.revenue) + '</b><span>fares / day</span></div>' +
       '<div><b>' + fmt(st.cost) + '</b><span>costs / day</span></div>' +
-      '<div><b>' + num(state.lifetimePax) + '</b><span>passengers so far</span></div></div>';
+      '<div><b>' + big(state.lifetimePax) + '</b><span>passengers so far</span></div></div>';
     h += '<div class="stats">' +
-      '<div><b>' + working + '</b><span>working lines</span></div>' +
-      '<div><b>' + state.stations.length + '</b><span>stops</span></div>' +
-      '<div><b>' + vehicles + '</b><span>vehicles</span></div>' +
-      '<div><b>' + km.toFixed(1) + '</b><span>km of track</span></div></div>';
+      '<div><b>' + num(working) + '</b><span>working lines</span></div>' +
+      '<div><b>' + num(state.stations.length) + '</b><span>stops</span></div>' +
+      '<div><b>' + num(vehicles) + '</b><span>vehicles</span></div>' +
+      '<div><b>' + num(km) + '</b><span>km of routes</span></div>' +
+      '<div><b>' + Object.keys(countriesServed()).length + '</b><span>countries</span></div>' +
+      '<button type="button" class="statlink" data-act="cities"><b>Cities ›</b><span>towns you serve</span></button></div>';
     h += '<div class="chartbox"><div class="lrow"><b>Within reach of a stop</b></div>' +
       '<div class="lrow muted small"><span>Residents</span><span class="grow"></span><span>' + num(cov.popReached) + ' of ' + num(cov.pop) + ' (' + pct(cov.popReached, cov.pop) + '%)</span></div>' +
       '<span class="bar"><span style="width:' + pct(cov.popReached, cov.pop) + '%;background:#FFB454"></span></span>' +
@@ -2118,6 +2120,11 @@
   function lvActive() { var v = lv(); return v.mode !== 'all' || v.status !== 'all' || v.country !== 'all' || !!v.q; }
 
   /* Countries come from the stop names (Nominatim). Stops not named yet have no country. */
+  function countriesServed() {   // v118: country codes of stops on working lines
+    var out = {}, sMap = S.stationMap(state);
+    state.lines.forEach(function (L) { if (L.stations.length >= 2 && L.vehicles > 0) L.stations.forEach(function (id) { var q = sMap.get(id); if (q && q.cc) out[q.cc] = 1; }); });
+    return out;
+  }
   function lineCountries(L, sMap) {
     var out = [];
     L.stations.forEach(function (id) {
