@@ -124,8 +124,17 @@
     return state.mpp * Math.cos(Math.atan(Math.sinh(n))) / state.cos0;
   }
   /* straight = true for planes: they fly in a straight line instead of bending at 45 degrees. */
-  function edgeLenFor(a, b, straight) { return straight ? Math.hypot(b.x - a.x, b.y - a.y) : edgeLenPx(a, b); }
-  function edgeM(state, a, b, straight) { return edgeLenFor(a, b, straight) * mScale(state, (a.y + b.y) / 2); }
+  /* v112: the map wraps at 180°. Flights take the short way across it (Auckland – Santiago over the Pacific), and stops are kept on
+     the one real copy of the world (x + the world x of the game's centre between 0 and the world width state.wsz). */
+  function wrapDx(dx, w) { return w ? dx - w * Math.round(dx / w) : dx; }
+  function worldX0(state) { return (state.center.lng + 180) / 360 * state.wsz; }
+  function wrapX(state, x) {
+    if (!state || !state.wsz || !state.center) return x;
+    var w = state.wsz, X = x + worldX0(state);
+    return x - w * Math.floor(X / w);
+  }
+  function edgeLenFor(a, b, straight, w) { return straight ? Math.hypot(wrapDx(b.x - a.x, w), b.y - a.y) : edgeLenPx(a, b); }
+  function edgeM(state, a, b, straight) { return edgeLenFor(a, b, straight, state.wsz) * mScale(state, (a.y + b.y) / 2); }
   function stationMap(state) {
     var m = new Map();
     state.stations.forEach(function (s) { m.set(s.id, s); });
@@ -134,7 +143,7 @@
   function lineLenPx(state, line, sMap) {
     sMap = sMap || stationMap(state);
     var s = 0;
-    for (var i = 0; i < line.stations.length - 1; i++) s += edgeLenFor(sMap.get(line.stations[i]), sMap.get(line.stations[i + 1]), MODES[line.mode].straight);
+    for (var i = 0; i < line.stations.length - 1; i++) s += edgeLenFor(sMap.get(line.stations[i]), sMap.get(line.stations[i + 1]), MODES[line.mode].straight, state.wsz);
     return s;
   }
   function lineLenM(state, line, sMap) {
@@ -197,13 +206,40 @@
     best.forEach(function (cm, id) { var s = sMap.get(id); if (s) out.push({ id: id, x: s.x, y: s.y, r: cm / mScale(state, s.y) }); });
     return out;
   }
+  /* v114: a grid over the reach list (built once per list, kept on it), so finding a block's nearest stop looks at the stops around it
+     instead of every stop: about 170 million checks a day became a few million on the day-1437 save. Stops with a reach wider than
+     a grid cell (airports, 25 km) are kept in a short list that is always checked. */
+  function reachIndex(reach) {
+    if (reach._idx) return reach._idx;
+    var big = [], small = [], maxR = 0;
+    reach.forEach(function (R) { if (R.r > 2000) big.push(R); else { small.push(R); if (R.r > maxR) maxR = R.r; } });
+    var cell = Math.max(64, maxR), grid = new Map();
+    small.forEach(function (R) {
+      var k = Math.floor(R.x / cell) + ',' + Math.floor(R.y / cell), a = grid.get(k);
+      if (!a) grid.set(k, a = []);
+      a.push(R);
+    });
+    var idx = { cell: cell, grid: grid, big: big };
+    try { Object.defineProperty(reach, '_idx', { value: idx, enumerable: false }); } catch (e) { reach._idx = idx; }
+    return idx;
+  }
   function nearestReach(b, reach) {
     var best = null, bd = Infinity, bxx = b.x, byy = b.y;
-    for (var i = 0; i < reach.length; i++) {
-      var R = reach[i], dx = bxx - R.x, dy = byy - R.y;
-      if (dx > R.r || dx < -R.r || dy > R.r || dy < -R.r) continue;
+    function test(R) {
+      var dx = bxx - R.x, dy = byy - R.y;
+      if (dx > R.r || dx < -R.r || dy > R.r || dy < -R.r) return;
       var d = Math.sqrt(dx * dx + dy * dy);
-      if (d <= R.r && d < bd) { bd = d; best = R.id; }
+      if (d <= R.r && (d < bd || (d === bd && best !== null && R._o < bestO))) { bd = d; best = R.id; bestO = R._o; }
+    }
+    var bestO = 0;
+    if (reach.length < 40) { for (var i = 0; i < reach.length; i++) { reach[i]._o = i; test(reach[i]); } return best; }
+    var I = reachIndex(reach);
+    if (reach[0]._o === undefined) reach.forEach(function (R, j) { R._o = j; });   // list order breaks ties, as the plain loop did
+    for (var j = 0; j < I.big.length; j++) test(I.big[j]);
+    var cx = Math.floor(bxx / I.cell), cy = Math.floor(byy / I.cell);
+    for (var gx = cx - 1; gx <= cx + 1; gx++) for (var gy = cy - 1; gy <= cy + 1; gy++) {
+      var a = I.grid.get(gx + ',' + gy); if (!a) continue;
+      for (var k = 0; k < a.length; k++) test(a[k]);
     }
     return best;
   }
@@ -398,7 +434,7 @@
       if (popAt.size < 1 || attrAt.size < 2) return;
       var far = [];
       cells.forEach(function (c) { if (c.w > 0) far.push({ x: c.x / c.w, y: c.y / c.w, w: c.w }); });
-      function distM(ax, ay, bx, by) { return Math.hypot(ax - bx, ay - by) * mScale(state, (ay + by) / 2); }
+      function distM(ax, ay, bx, by) { return Math.hypot(wrapDx(ax - bx, state.wsz), ay - by) * mScale(state, (ay + by) / 2); }
       popAt.forEach(function (pop, so) {
         var a = sMap.get(so); if (!a) return;
         var Z = 0;
@@ -434,7 +470,7 @@
       });
       var far = [];
       cells.forEach(function (c) { if (c.w > 0) far.push({ x: c.x / c.w, y: c.y / c.w, w: c.w }); });
-      function distM(ax, ay, bx, by) { return Math.hypot(ax - bx, ay - by) * mScale(state, (ay + by) / 2); }
+      function distM(ax, ay, bx, by) { return Math.hypot(wrapDx(ax - bx, state.wsz), ay - by) * mScale(state, (ay + by) / 2); }   // v112: across 180° the short way
       // an airport draws visitors to its whole metro area, not just the streets right around it
       airSt.forEach(function (sid) {
         var a = sMap.get(sid); if (!a) return;
@@ -647,6 +683,7 @@
   }
 
   function addStation(state, x, y) {
+    x = wrapX(state, x);   // v112: a stop placed on the next copy of the world (past 180°) goes on the real one
     for (var i = 0; i < state.stations.length; i++) {
       if (Math.hypot(state.stations[i].x - x, state.stations[i].y - y) * mScale(state, y) < BAL.minStationGapM) return { ok: false, msg: 'Too close to another station' };
     }
@@ -654,7 +691,7 @@
     state.balance -= BAL.stationCost;
     var id = state.nextId++;
     state.stations.push({ id: id, x: x, y: y, name: 'Stop ' + id, named: false });
-    return { ok: true, id: id };
+    return { ok: true, id: id, x: x };
   }
 
   function removeStation(state, id) {
@@ -1014,7 +1051,7 @@
     best.delete(sid);
     if (!best.size) return { ok: false, msg: 'From here the network goes nowhere yet' };
 
-    function distM(a, b) { return Math.hypot(a.x - b.x, a.y - b.y) * mScale(state, (a.y + b.y) / 2); }
+    function distM(a, b) { return Math.hypot(wrapDx(a.x - b.x, state.wsz), a.y - b.y) * mScale(state, (a.y + b.y) / 2); }
     // everyday trip: a job nearby (gravity model), at a stop they can reach
     var D0 = BAL.gravityM / mScale(state, home.y), lim = D0 * 6, loc = [], lw = 0, longS = [], gw = 0;
     function pickLocal() {
@@ -1137,7 +1174,7 @@
   }
 
   var api = {
-    coverage: coverage, mScale: mScale, edgeM: edgeM, lineLenM: lineLenM, MODES: MODES, MODE_ORDER: MODE_ORDER, BAL: BAL, COLORS: COLORS,
+    coverage: coverage, mScale: mScale, edgeM: edgeM, wrapX: wrapX, wrapDx: wrapDx, lineLenM: lineLenM, MODES: MODES, MODE_ORDER: MODE_ORDER, BAL: BAL, COLORS: COLORS,
     newState: newState, computeNetwork: computeNetwork, endDay: endDay, isUnlocked: isUnlocked,
     addStation: addStation, removeStation: removeStation, startLine: startLine, addStopToLine: addStopToLine,
     undoLastStop: undoLastStop, insertStopInLine: insertStopInLine, removeStopFromLine: removeStopFromLine, setVehicles: setVehicles, setVehicleCount: setVehicleCount, deleteLine: deleteLine, reverseLine: reverseLine,
@@ -1145,7 +1182,7 @@
     TIERS: TIERS, tierOf: tierOf, baseTier: baseTier, vehCap: vehCap, vehPrice: vehPrice, vehDay: vehDay, setTier: setTier, tierSwitchCost: tierSwitchCost,
     createBranch: createBranch, samplePassenger: samplePassenger, networkTimes: networkTimes, sharedWithParent: sharedWithParent, fixLineColor: fixLineColor, isLoop: isLoop, stopCount: stopCount, openLoop: openLoop, walkLinks: walkLinks,
     lineLenPx: lineLenPx, roundTripHours: roundTripHours, peakCapacity: peakCapacity, stopCost: stopCost,
-    fmtMoney: fmtMoney, reachList: reachList, setHooks: function (h) { HOOKS = h || {}; }, getFx: getFx
+    fmtMoney: fmtMoney, reachList: reachList, nearestReach: nearestReach, setHooks: function (h) { HOOKS = h || {}; }, getFx: getFx
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TGSim = api;

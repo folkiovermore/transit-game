@@ -42,12 +42,38 @@
     var sz = map.getSize(), c = map.project(map.getCenter(), Z);
     V = { cx: c.x - centerPx.x, cy: c.y - centerPx.y, s: map.getZoomScale(map.getZoom(), Z), w: sz.x, h: sz.y };
   }
-  function toScreen(p) { return { x: (p.x - V.cx) * V.s + V.w / 2, y: (p.y - V.cy) * V.s + V.h / 2 }; }
-  function toGame(sx, sy) { return { x: (sx - V.w / 2) / V.s + V.cx, y: (sy - V.h / 2) / V.s + V.cy }; }
+  /* v113: the map repeats past 180°. OX is the offset (in game units, a multiple of the world width) of the copy of the world being
+     drawn or tapped; it is 0 except while one of those runs, so everything else sees the one real copy. */
+  var OX = 0;
+  function toScreen(p) { return { x: (p.x + OX - V.cx) * V.s + V.w / 2, y: (p.y - V.cy) * V.s + V.h / 2 }; }
+  function toGame(sx, sy) { return { x: (sx - V.w / 2) / V.s + V.cx - OX, y: (sy - V.h / 2) / V.s + V.cy }; }
+  function worldLeft() { return state && state.center && state.wsz ? -(state.center.lng + 180) / 360 * state.wsz : 0; }
+  function copyAt(gx) { return state && state.wsz ? Math.floor((gx - worldLeft()) / state.wsz) * state.wsz : 0; }   // offset of the copy under a game x (OX = 0)
+  function copyOffsets() {   // offsets of every copy of the world on screen (at most 5)
+    if (!state || !state.wsz || !state.center) return [0];
+    var o = OX; OX = 0;
+    var a = copyAt(toGame(0, 0).x), b = copyAt(toGame(V.w, 0).x), out = [];
+    OX = o;
+    for (var k = a; k <= b && out.length < 5; k += state.wsz) out.push(k);
+    return out.length ? out : [0];
+  }
   function lineWidth() { return Math.max(4, Math.min(9, 7 * Math.pow(V.s, 0.3))); }
   function stationRadius() { return Math.max(5.5, Math.min(12, 8 * Math.pow(V.s, 0.4))); }
 
   /* ---------- line layout (routing + bundling) ---------- */
+  /* v112: stops placed on the next copy of the world (past 180°, e.g. Santiago at 289° E on the day-1437 save) are moved back onto the
+     real one; one without a country then gets its town and country looked up again, and its area loads like any other. */
+  function fixWrappedStops() {
+    if (!state || !state.wsz || !state.center) return;
+    var n = 0;
+    state.stations.forEach(function (s0) {
+      var nx = S.wrapX(state, s0.x);
+      if (nx === s0.x) return;
+      s0.x = nx; n++;
+      if (!s0.cc) { s0.town = undefined; s0.cc = undefined; }
+    });
+    if (n) { scheduleSave(); setTimeout(function () { toast(n === 1 ? 'A stop past the 180° line was moved back onto the map.' : n + ' stops past the 180° line were moved back onto the map.', 5000); }, 2500); }
+  }
   function relayout() {
     if (!state) return;
     var sMap = S.stationMap(state);
@@ -59,6 +85,11 @@
       if (L.stations.length < 2) { next.set(L.id, { segs: [], base: [], path: [], len: 0, baseLen: 0, t: t }); return; }
       var pts = L.stations.map(function (id) { return sMap.get(id); });
       var straight = !!MODES[L.mode].straight;
+      if (straight && state.wsz) {   // v112: a flight across 180° is drawn the short way: each next airport is moved by a world width when that is shorter
+        var un = [{ x: pts[0].x, y: pts[0].y }];
+        for (var ui0 = 1; ui0 < pts.length; ui0++) un.push({ x: un[ui0 - 1].x + S.wrapDx(pts[ui0].x - un[ui0 - 1].x, state.wsz), y: pts[ui0].y });
+        pts = un;
+      }
       var segs = R.buildSegments(pts, L.flips, straight);
       var base = R.buildBasePath(pts, L.flips, straight);
       if (straight) { next.set(L.id, { segs: segs, base: base, path: base, len: R.pathLength(base), baseLen: R.pathLength(base), t: t }); return; }   // flights are not bundled with other lines
@@ -84,18 +115,48 @@
     ctx.stroke();
   }
 
+  /* v114: the heat map is drawn into its own canvas and reused while the view and the day stay the same (it used to redraw every block
+     every frame); when it is redrawn, only blocks in the grid cells on screen are looked at. */
+  var heatCv = null, heatKey = '', blockGrid = null, BG_CELL = 2048;
+  function blockIndex() {
+    if (blockGrid && blockGrid.n === state.blocks.length && blockGrid.st === state) return blockGrid;
+    var g = new Map();
+    state.blocks.forEach(function (b) { var k = Math.floor(b.x / BG_CELL) + ',' + Math.floor(b.y / BG_CELL), a = g.get(k); if (!a) g.set(k, a = []); a.push(b); });
+    blockGrid = { n: state.blocks.length, st: state, g: g };
+    return blockGrid;
+  }
   function drawBlocks() {
     if (!ui.showDemand) return;
     if (ui.view.chunks) drawChunks();
-    ctx.globalCompositeOperation = 'lighter';
-    state.blocks.forEach(function (b) {
-      var p = toScreen(b);
-      if (p.x < -90 || p.y < -90 || p.x > V.w + 90 || p.y > V.h + 90) return;
+    var key = [V.cx, V.cy, V.s, V.w, V.h, OX, state.blocks.length, state.day, dpr].join('|');
+    if (!heatCv) heatCv = document.createElement('canvas');
+    var W = Math.round(V.w * dpr), H = Math.round(V.h * dpr);
+    if (key !== heatKey || heatCv.width !== W || heatCv.height !== H) {
+      heatKey = key;
+      if (heatCv.width !== W || heatCv.height !== H) { heatCv.width = W; heatCv.height = H; }
+      var hc = heatCv.getContext('2d');
+      hc.setTransform(dpr, 0, 0, dpr, 0, 0); hc.clearRect(0, 0, V.w, V.h);
+      hc.globalCompositeOperation = 'lighter';
+      var I = blockIndex(), pad = 90 / V.s, gx0 = Math.floor((V.cx - OX - V.w / 2 / V.s - pad) / BG_CELL), gx1 = Math.floor((V.cx - OX + V.w / 2 / V.s + pad) / BG_CELL),
+        gy0 = Math.floor((V.cy - V.h / 2 / V.s - pad) / BG_CELL), gy1 = Math.floor((V.cy + V.h / 2 / V.s + pad) / BG_CELL);
+      var sx = V.w / 2 - (V.cx - OX) * V.s, sy = V.h / 2 - V.cy * V.s, home = heatSprite('home'), job = heatSprite('job');
+      if ((gx1 - gx0 + 1) * (gy1 - gy0 + 1) > I.g.size) {   // zoomed far out: walk the cells there are
+        I.g.forEach(function (a) { drawHeat(hc, a, sx, sy, home, job); });
+      } else {
+        for (var gx = gx0; gx <= gx1; gx++) for (var gy = gy0; gy <= gy1; gy++) { var a = I.g.get(gx + ',' + gy); if (a) drawHeat(hc, a, sx, sy, home, job); }
+      }
+      hc.globalAlpha = 1; hc.globalCompositeOperation = 'source-over';
+    }
+    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = 'lighter'; ctx.drawImage(heatCv, 0, 0); ctx.restore();
+  }
+  function drawHeat(hc, a, sx, sy, home, job) {
+    for (var i = 0; i < a.length; i++) {
+      var b = a[i], px = b.x * V.s + sx, py = b.y * V.s + sy;
+      if (px < -90 || py < -90 || px > V.w + 90 || py > V.h + 90) continue;
       var rp = Math.sqrt(b.pop) * 2.3 * V.s, rj = Math.sqrt(b.jobs) * 2.3 * V.s;
-      if (rp > 1) { ctx.globalAlpha = Math.min(0.5, 0.10 + Math.sqrt(b.pop) / 110); ctx.drawImage(heatSprite('home'), p.x - rp, p.y - rp, rp * 2, rp * 2); }
-      if (rj > 1) { ctx.globalAlpha = Math.min(0.55, 0.12 + Math.sqrt(b.jobs) / 100); ctx.drawImage(heatSprite('job'), p.x - rj, p.y - rj, rj * 2, rj * 2); }
-    });
-    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+      if (rp > 1) { hc.globalAlpha = Math.min(0.5, 0.10 + Math.sqrt(b.pop) / 110); hc.drawImage(home, px - rp, py - rp, rp * 2, rp * 2); }
+      if (rj > 1) { hc.globalAlpha = Math.min(0.55, 0.12 + Math.sqrt(b.jobs) / 100); hc.drawImage(job, px - rj, py - rj, rj * 2, rj * 2); }
+    }
   }
 
   /* Heat map: each block is a soft glow, and glows add up where blocks overlap. */
@@ -114,9 +175,9 @@
   /* Shows which parts of the map have real homes and jobs loaded. */
   function drawChunks() {
     if (state.source !== 'osm' || !state.wsz || !window.TGOsm || !centerPx) return;
-    var tl = map.unproject(L.point(centerPx.x + V.cx - V.w / 2 / V.s, centerPx.y + V.cy - V.h / 2 / V.s), Z);
-    var br = map.unproject(L.point(centerPx.x + V.cx + V.w / 2 / V.s, centerPx.y + V.cy + V.h / 2 / V.s), Z);
-    var keys = TGOsm.chunksIn({ s: br.lat, n: tl.lat, w: tl.lng, e: br.lng });
+    var tl = map.unproject(L.point(centerPx.x + V.cx - OX - V.w / 2 / V.s, centerPx.y + V.cy - V.h / 2 / V.s), Z);   // v113: this copy's part of the view
+    var br = map.unproject(L.point(centerPx.x + V.cx - OX + V.w / 2 / V.s, centerPx.y + V.cy + V.h / 2 / V.s), Z);
+    var keys = TGOsm.chunksIn({ s: br.lat, n: tl.lat, w: Math.max(-180, tl.lng), e: Math.min(180, br.lng) });
     if (keys.length > 40) return;
     ctx.save();
     ctx.font = '600 13px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -137,7 +198,7 @@
         }
       }
     });
-    if (map.getZoom() < LOAD_ZOOM && keys.some(function (k) { return !(state.chunks && state.chunks[k]); })) {
+    if (OX === ui.mainOX && map.getZoom() < LOAD_ZOOM && keys.some(function (k) { return !(state.chunks && state.chunks[k]); })) {
       ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.fillText('Zoom in closer to load homes and jobs in the dark areas', V.w / 2, V.h * 0.3);
     }
     ctx.restore();
@@ -169,6 +230,7 @@
 
   function freshN(r) { var p = TGGoals.reqProgress(state, r); return p.done ? 'done' : p.text.split(' stops')[0] + ' stops'; }
   /* contract markers and event areas */
+  var nnCache = {};
   function drawMarkers() {
     if (!ui.view.markers || !window.TGGoals || !state.goals) return;
     var t = (typeof performance !== 'undefined' ? performance.now() : Date.now()) / 1000;
@@ -227,7 +289,9 @@
       // v96: second circle on the asking town's nearest stop (what to connect to), its other stops dotted, and a dashed link between the two
       var tStops = [], tBest = null, tbd = Infinity;
       state.stations.forEach(function (s0) { if (s0.town === r.town && (s0.cc || '') === (r.cc || '') && onLineIds[s0.id]) { tStops.push(s0); var d0 = Math.hypot(s0.x - r.spot.x, s0.y - r.spot.y); if (d0 < tbd) { tbd = d0; tBest = s0; } } });
-      var nn = TGGoals.reqNearest ? TGGoals.reqNearest(state, r, reqGroups || (reqGroups = TGGoals.netGroups(state))) : null;   // v102: nearest stop joined to the town's network, not only stops named after the town
+      var nc = nnCache[r.id], now0 = Date.now(), nn;   // v114: worked out at most every 2 s, not every frame
+      if (nc && now0 - nc.t < 2000 && nc.st === state) nn = nc.nn;
+      else { nn = TGGoals.reqNearest ? TGGoals.reqNearest(state, r, reqGroups || (reqGroups = TGGoals.netGroups(state))) : null; nnCache[r.id] = { t: now0, nn: nn, st: state }; }   // v102: nearest stop joined to the town's network, not only stops named after the town
       if (nn) tBest = nn.stop;
       if (r.type === 'feeder' || r.type === 'fresh') tBest = null;   // v106: nothing to join to: the marker is the whole request
       if (tBest) {
@@ -272,10 +336,10 @@
     });
   }
 
-  function strokePath(pts, width, color, dash) {
+  function strokePath(pts, width, color, dash, ox) {
     if (pts.length < 2) return;
     ctx.beginPath();
-    pts.forEach(function (p, i) { var q = toScreen(p); if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); });
+    pts.forEach(function (p, i) { var q = toScreen(ox ? { x: p.x + ox, y: p.y } : p); if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); });
     ctx.lineWidth = width; ctx.strokeStyle = color; ctx.lineJoin = 'round'; ctx.lineCap = 'butt';
     ctx.setLineDash(dash || []); ctx.stroke(); ctx.setLineDash([]);
   }
@@ -296,7 +360,13 @@
       if (!g || g.path.length < 2 || !lineShown(L)) return;
       var dim = ui.selLine && ui.selLine !== L.id && !ui.editing ? 0.45 : 1;
       ctx.globalAlpha = dim;
-      if (MODES[L.mode].straight) { strokePath(g.path, lw * 0.55, L.color, [lw * 2.2, lw * 1.6]); } else strokePath(g.path, lw, L.color);
+      if (MODES[L.mode].straight) {
+        strokePath(g.path, lw * 0.55, L.color, [lw * 2.2, lw * 1.6]);
+        var w0 = state.wsz, x0w = state.center ? -(state.center.lng + 180) / 360 * state.wsz : 0, mn = Infinity, mx = -Infinity;   // x0w: the world's left edge (180° W)   // v112: the part past 180° is drawn again on the other side
+        g.path.forEach(function (p) { mn = Math.min(mn, p.x); mx = Math.max(mx, p.x); });
+        if (w0 && mx > x0w + w0) strokePath(g.path, lw * 0.55, L.color, [lw * 2.2, lw * 1.6], -w0);
+        if (w0 && mn < x0w) strokePath(g.path, lw * 0.55, L.color, [lw * 2.2, lw * 1.6], w0);
+      } else strokePath(g.path, lw, L.color);
       drawEndBar(g.path[0], g.path[1], lw, L.color);
       drawEndBar(g.path[g.path.length - 1], g.path[g.path.length - 2], lw, L.color);
       ctx.globalAlpha = 1;
@@ -322,14 +392,15 @@
       var loop = S.isLoop(L);
       var load = state.stats && state.stats.lines[L.id] ? Math.min(1, state.stats.lines[L.id].load) : 0;
       if (!ui.view.vehicles || !lineShown(L)) return;
-      var nDraw = Math.min(L.vehicles, 60);   // big fleets are drawn as at most 60 vehicles per line, evenly spread, to keep the map smooth
+      var nDraw = Math.min(L.vehicles, V.s < 0.05 ? 15 : V.s < 0.2 ? 30 : 60);   // v114: fewer when zoomed far out, where they are specks   // big fleets are drawn as at most 60 vehicles per line, evenly spread, to keep the map smooth
       for (var i = 0; i < nDraw; i++) {
         var ph = ((g.t + i / nDraw) % 1 + 1) % 1, u, back;
         if (loop) { var p2 = (ph * 2) % 1; back = i % 2 === 1; u = back ? 1 - p2 : p2; }   // loops: vehicles go round, half of them each way
         else { back = ph >= 0.5; u = ph < 0.5 ? ph * 2 : 2 - ph * 2; }
         var pt = R.pointAlong(g.path, u * g.len);
-        var ang = pt.ang + (back ? Math.PI : 0);
         var p = toScreen(pt);
+        if (p.x < -60 || p.y < -60 || p.x > V.w + 60 || p.y > V.h + 60) continue;   // v114: off screen, nothing to draw
+        var ang = pt.ang + (back ? Math.PI : 0);
         var len = lw * (m.vlen || 2.8) * (S.tierOf(L).len || 1), wid = lw * 1.3;
         ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(ang);
         drawVehicleShape(L.mode, len, wid, L.color, load);
@@ -537,16 +608,23 @@
     if (!state) return;
     // v111: each layer on its own, so one that fails (a marker, say) can't stop the lines and stations from being drawn
     layer('grid', function () { if (noTiles()) drawGrid(); });
-    layer('blocks', drawBlocks);
-    layer('markers', drawMarkers);
-    layer('catchments', drawCatchments);
-    layer('lines', drawLines);
-    layer('vehicles', function () { drawVehicles(dt); });
-    layer('preview', drawPreview);
-    layer('landmarks', drawLandmarks);
-    layer('walks', drawWalks);
-    layer('stations', drawStations);
-    layer('trip', drawTrip);
+    // v113: everything else once for each copy of the world on screen, so lines and stops show on both sides of 180°
+    var offs = copyOffsets(), hoverCopy = ui.hover ? copyAt(toGame(ui.hover.x, ui.hover.y).x) : 0;
+    ui.mainOX = copyAt(V.cx);
+    offs.forEach(function (ox, i) {
+      OX = ox;
+      layer('blocks', drawBlocks);
+      layer('markers', drawMarkers);
+      layer('catchments', drawCatchments);
+      layer('lines', drawLines);
+      layer('vehicles', function () { drawVehicles(i === 0 ? dt : 0); });   // vehicles move once a frame, not once per copy
+      if (ox === hoverCopy) layer('preview', drawPreview);
+      layer('landmarks', drawLandmarks);
+      layer('walks', drawWalks);
+      layer('stations', drawStations);
+      layer('trip', drawTrip);
+    });
+    OX = 0;
   }
   var layerErr = {};
   function layer(name, f) {
@@ -594,7 +672,8 @@
   function onTap(cp) {
     if (!state || state.over) return;
     updateView();
-    var g = toGame(cp.x, cp.y), hit = stationAt(cp);
+    var g = toGame(cp.x, cp.y), ox = copyAt(g.x);
+    OX = ox; g = toGame(cp.x, cp.y); var hit = stationAt(cp); OX = 0;   // v113: a tap on another copy of the world is a tap on the real map
     if (ui.editing) return editTap(g, hit);
     if (ui.branchPick) {   // v85: choosing where a branch leaves the line
       var BL = S.lineById(state, ui.branchPick);
@@ -1098,8 +1177,8 @@
     var events = S.endDay(state, { later: calc.ok });
     handleEvents(events); undoMark();
     if (state.balance < 0 && !state.over) toast('You are in debt. ' + (BAL.bankruptDays - state.negDays) + ' more day(s) and you go bankrupt', 4200);
-    if (calc.ok) requestStats(function () { if (window.TGGoals) handleEvents(TGGoals.check(state)); undoMark(); save(); });   // the new day's numbers come from the worker, then the goals are checked
-    else save();
+    if (calc.ok) requestStats(function () { if (window.TGGoals) handleEvents(TGGoals.check(state)); undoMark(); daySave(); });   // the new day's numbers come from the worker, then the goals are checked
+    else daySave();
     updateHud(); renderSheet();
   }
 
@@ -2430,6 +2509,10 @@
       });
     });
   }
+  // v114: the end-of-day save at most once every 30 s: at 8x speed a day ends every few seconds, and writing a big save (11 MB) briefly
+  // freezes the map. Changes you make and leaving or hiding the game still save at once.
+  var lastDaySave = 0;
+  function daySave() { var now = Date.now(); if (now - lastDaySave < 30000) return; lastDaySave = now; save(); }
   function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(save, 600); }
 
   /* ---------- new game and start screen ---------- */
@@ -2444,7 +2527,7 @@
     ui.lastS = 0;
     $('start').className = 'overlay hidden';
     $('over').className = 'overlay hidden';
-    relayout(); initCalc(); undoReset(); loadPlaces(); updateAutoNames();
+    fixWrappedStops(); relayout(); initCalc(); undoReset(); loadPlaces(); updateAutoNames();
     if (state.stats && state.stats.lines && calc.ok) requestStats();   // a loaded game shows its saved numbers at once and the worker refreshes them
     else state.stats = S.computeNetwork(state);
     if (window.TGGoals) { TGGoals.ensure(state); var evs0 = TGGoals.check(state); setTimeout(function () { handleEvents(evs0.filter(function (e) { return e.type === 'ach' || e.type === 'achBulk'; })); }, 1500); }
@@ -2731,8 +2814,12 @@
     var c = map.getCenter(), now = Date.now(), keys = [], coreOrder = false;
     function fresh(k) { return !(state.chunks && state.chunks[k]) && !inFlight[k] && !skippedKeys[k] && !(chunkFailed[k] && now - chunkFailed[k] < 90000); }
     if (map.getZoom() >= LOAD_ZOOM && !bulk.on) {   // while the queue runs, looking around the map loads nothing; it resumes when the queue is done or stopped
-      var bd = map.getBounds();
-      keys = TGOsm.chunksIn({ s: bd.getSouth(), n: bd.getNorth(), w: bd.getWest(), e: bd.getEast() }).filter(fresh);
+      var bd = map.getBounds(), sh = 360 * Math.floor((c.lng + 180) / 360), bw = bd.getWest() - sh, be = bd.getEast() - sh;   // v113: past 180° the view is on another copy of the world
+      c = L.latLng(c.lat, c.lng - sh);
+      keys = TGOsm.chunksIn({ s: bd.getSouth(), n: bd.getNorth(), w: Math.max(-180, bw), e: Math.min(180, be) });
+      if (bw < -180) keys = keys.concat(TGOsm.chunksIn({ s: bd.getSouth(), n: bd.getNorth(), w: bw + 360, e: 180 }));
+      if (be > 180) keys = keys.concat(TGOsm.chunksIn({ s: bd.getSouth(), n: bd.getNorth(), w: -180, e: be - 360 }));
+      keys = keys.filter(fresh);
     }
     if (!keys.length && bulk.on) {
       var ni = needInfo();
