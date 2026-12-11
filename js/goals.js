@@ -882,7 +882,7 @@
     // otherwise: the capital not yet in your best network that is nearest to it
     var bestG = null; Object.keys(per).forEach(function (gk) { if (!bestG || Object.keys(per[gk]).length > Object.keys(per[bestG]).length) bestG = gk; });
     if (!bestG) return '';
-    var inBest = per[bestG], bs = stops.map(function (o) { return anyWay ? o.s : o; }).filter(function (s0) { return ground(s0.id) === bestG; }), near = null;
+    var inBest = per[bestG], bs = stops.map(function (o) { return anyWay ? o.s : o; }).filter(function (s0) { return String(ground(s0.id)) === bestG; }), near = null;
     CAP_PTS.forEach(function (c) {
       if (inBest[c.n]) return;
       var d = Infinity; bs.forEach(function (s0) { d = Math.min(d, distM(state, s0, c)); });
