@@ -848,6 +848,49 @@
     return { frac: Math.min(1, f), text: text, bad: bad, done: done, hint: hint };
   }
 
+  /* v120: capitals goals: a capital whose stops sit in networks that aren't joined (Paris: Gare Montparnasse on its own, Gare du Nord
+     with RER B) is named with a stop from each, and how many capitals joining them would give; else the nearest capital not reached */
+  function capitalHint(state, anyWay) {
+    if (!CAP_PTS.length) return '';
+    var ground = netGroups(state, !anyWay), stops = groundStops(state, anyWay), lineCount = {}, per = {}, capGroups = [];
+    working(state).forEach(function (L) { if (L.vehicles > 0) L.stations.forEach(function (id) { lineCount[id] = (lineCount[id] || 0) + 1; }); });
+    CAP_PTS.forEach(function (c) {
+      var gs = {};
+      stops.forEach(function (o) {
+        var s0 = anyWay ? o.s : o, lim = anyWay && o.air ? CAPITAL_AIR_M : CAPITAL_M;
+        if (Math.abs(s0.x - c.x) > 6000 || Math.abs(s0.y - c.y) > 6000) return;
+        var d = distM(state, s0, c); if (d > lim) return;
+        var gk = ground(s0.id); if (gk === null) return;
+        var cur = gs[gk], score = (lineCount[s0.id] || 0) * 1e6 - d;   // the stop with the most lines stands for its network, then the nearest
+        if (!cur || score > cur.score) gs[gk] = { s: s0, score: score };
+      });
+      Object.keys(gs).forEach(function (gk) { (per[gk] = per[gk] || {})[c.n] = 1; });
+      capGroups.push({ c: c, gs: gs });
+    });
+    var best = 0; Object.keys(per).forEach(function (gk) { best = Math.max(best, Object.keys(per[gk]).length); });
+    var split = null;
+    capGroups.forEach(function (cg) {
+      var ks = Object.keys(cg.gs); if (ks.length < 2) return;
+      var all = {}; ks.forEach(function (gk) { Object.keys(per[gk]).forEach(function (n) { all[n] = 1; }); });
+      var n = Object.keys(all).length;
+      if (n > best && (!split || n > split.n)) split = { cg: cg, ks: ks, n: n };
+    });
+    if (split) {
+      var names = split.ks.sort(function (a, b) { return Object.keys(per[b]).length - Object.keys(per[a]).length; }).map(function (gk) { return split.cg.gs[gk].s.name; });
+      return split.cg.c.n + ' is in ' + names.length + ' networks that aren\'t joined: ' + (names.length === 2 ? names[0] + ' and ' + names[1] : listNames(names, 3)) + '. Joining them gives ' + split.n + ' capitals.';
+    }
+    // otherwise: the capital not yet in your best network that is nearest to it
+    var bestG = null; Object.keys(per).forEach(function (gk) { if (!bestG || Object.keys(per[gk]).length > Object.keys(per[bestG]).length) bestG = gk; });
+    if (!bestG) return '';
+    var inBest = per[bestG], bs = stops.map(function (o) { return anyWay ? o.s : o; }).filter(function (s0) { return String(ground(s0.id)) === bestG; }), near = null;
+    CAP_PTS.forEach(function (c) {
+      if (inBest[c.n]) return;
+      var d = Infinity; bs.forEach(function (s0) { d = Math.min(d, distM(state, s0, c)); });
+      if (d < Infinity && (!near || d < near.d)) near = { c: c, d: d };
+    });
+    return near ? 'Nearest capital to add: ' + near.c.n + ' (' + num(near.d / 1000) + ' km from that network)' : '';
+  }
+
   /* v119: for goals about one line, stop, airport or network, say which one is closest to the target */
   function lineLabel(L) { return L.name || ('Line ' + (L.n || L.id)); }
   function listNames(a, max) { max = max || 3; return a.slice(0, max).join(', ') + (a.length > max ? ' and ' + (a.length - max) + ' more' : ''); }
@@ -899,6 +942,7 @@
       case 'linelen': return topLine(function (L) { return S.lineLenM(state, L, sMap) / 1000; }, function (v) { return num(v) + ' km'; });
       case 'longflight': return topLine(function (L) { return S.MODES[L.mode].straight ? S.lineLenM(state, L, sMap) / 1000 : null; }, function (v) { return num(v) + ' km'; });
       case 'longstops': return topLine(function (L) { return S.stopCount ? S.stopCount(L) : L.stations.length; }, function (v) { return v + ' stops'; });
+      case 'capitals': case 'capitalsair': return capitalHint(state, g.key === 'capitalsair');
       case 'loop': return topLine(function (L) { return S.isLoop && S.isLoop(L) ? S.stopCount(L) : null; }, function (v) { return v + ' stops'; });
     }
     return '';
