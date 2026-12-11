@@ -2566,7 +2566,7 @@
       { s: 20, n: 40, w: 100, e: 142 },         // eastern Asia
       { s: -8, n: 20, w: 96, e: 125 }           // south-east Asia
     ] },
-    { url: 'https://ovp.dresel.systems/api-na/interpreter', boxes: [{ s: 19, n: 50, w: -125, e: -88 }, { s: 30.5, n: 50, w: -88.5, e: -66 }, { s: 24.5, n: 30.6, w: -83, e: -80 }, { s: 18.6, n: 22.5, w: -160.6, e: -154.6 }] },   // v122: also Hawaii   // v81: also the Midwest, the east coast and Florida (keeping clear of the Bahamas and Cuba)   // Mexico and the USA
+    { url: 'https://ovp.dresel.systems/api-na/interpreter', boxes: [{ s: 19, n: 50, w: -125, e: -88 }, { s: 30.5, n: 50, w: -88.5, e: -66 }, { s: 24.5, n: 30.6, w: -83, e: -80 }, { s: 18.6, n: 22.5, w: -160.6, e: -154.6 }, { s: 15.7, n: 19.1, w: -105.6, e: -92.4 }, { s: 18.55, n: 21.7, w: -92.4, e: -86.7 }] },   // v122: also Hawaii; v126: southern Mexico (Córdoba, Oaxaca, Acapulco) and the Yucatán, clear of Guatemala and Belize   // v81: also the Midwest, the east coast and Florida (keeping clear of the Bahamas and Cuba)   // Mexico and the USA
     // v79: Africa, South America and Oceania. Again cautious rectangles that stay clear of other continents (Spain, Sinai, Yemen, Panama, New Guinea).
     { url: 'https://ovp.dresel.systems/api-af/interpreter', boxes: [
       { s: 20, n: 35.6, w: -17.5, e: 11 },      // Morocco, Algeria, Tunisia
