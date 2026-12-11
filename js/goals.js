@@ -844,7 +844,64 @@
     if (!isFinite(f) || f < 0) f = 0;
     done = f >= 1 && !bad;
     if (bad && f >= 1) f = 0.99;
-    return { frac: Math.min(1, f), text: text, bad: bad, done: done };
+    var hint = done ? '' : goalHint(state, g);   // v119: which line, stop or airport is closest
+    return { frac: Math.min(1, f), text: text, bad: bad, done: done, hint: hint };
+  }
+
+  /* v119: for goals about one line, stop, airport or network, say which one is closest to the target */
+  function lineLabel(L) { return L.name || ('Line ' + (L.n || L.id)); }
+  function listNames(a, max) { max = max || 3; return a.slice(0, max).join(', ') + (a.length > max ? ' and ' + (a.length - max) + ' more' : ''); }
+  var MODE_NAMES = { bus: 'bus', tram: 'tram', lightrail: 'light rail', coach: 'coach', rail: 'commuter rail', metro: 'metro', intercity: 'intercity', hsr: 'high-speed rail', ferry: 'ferry', plane: 'plane' };
+  function goalHint(state, g) {
+    var sMap = S.stationMap(state), lines = working(state), stats = state.stats || { lines: {} };
+    function topLine(score, unit) {   // the line with the highest score
+      var best = null, bv = -Infinity;
+      lines.forEach(function (L) { var v = score(L); if (v !== null && v > bv) { bv = v; best = L; } });
+      return best ? 'Closest: ' + lineLabel(best) + (unit ? ' (' + unit(bv) + ')' : '') : '';
+    }
+    function stopCounts(filter) {   // stop id -> lines through it (of lines passing filter)
+      var c = {}; lines.forEach(function (L) { if (filter && !filter(L)) return; var seen = {}; L.stations.forEach(function (id) { if (seen[id]) return; seen[id] = 1; c[id] = (c[id] || 0) + 1; }); }); return c;
+    }
+    function nearTarget(c, target, what) {   // stops one short of the target (else the best ones)
+      var ids = Object.keys(c), best = 0; ids.forEach(function (id) { if (c[id] < target) best = Math.max(best, c[id]); });
+      if (!best) return '';
+      var names = ids.filter(function (id) { return c[id] === best; }).map(function (id) { var q = sMap.get(+id); return q ? q.name : id; });
+      return 'Closest: ' + listNames(names) + ' (' + best + ' ' + what + ')';
+    }
+    switch (g.key) {
+      case 'hub': return nearTarget(stopCounts(), g.target, 'lines');
+      case 'airhub': case 'airhub2': return nearTarget(stopCounts(function (L) { return S.MODES[L.mode].straight; }), g.key === 'airhub2' ? 5 : g.target, 'routes');
+      case 'modehub': {
+        var md = {}; lines.forEach(function (L) { L.stations.forEach(function (id) { (md[id] = md[id] || {})[L.mode] = 1; }); });
+        var c = {}; Object.keys(md).forEach(function (id) { c[id] = Object.keys(md[id]).length; });
+        var h = nearTarget(c, g.target, 'modes'); if (!h) return '';
+        var bestId = Object.keys(c).filter(function (id) { return c[id] < g.target; }).sort(function (a, b) { return c[b] - c[a]; })[0];
+        return h + ': ' + Object.keys(md[bestId]).map(function (k) { return MODE_NAMES[k] || k; }).join(', ');
+      }
+      case 'netmodes': {
+        var gr = netGroups(state), nets = {};
+        lines.forEach(function (L) { var r = gr(L.stations[0]); if (r === null) return; var n = nets[r] = nets[r] || { modes: {}, towns: {} }; n.modes[L.mode] = 1; L.stations.forEach(function (id) { var q = sMap.get(id); if (q && q.town) n.towns[q.town] = (n.towns[q.town] || 0) + 1; }); });
+        var best = null; Object.keys(nets).forEach(function (r) { if (!best || Object.keys(nets[r].modes).length > Object.keys(best.modes).length) best = nets[r]; });
+        if (!best) return '';
+        var town = Object.keys(best.towns).sort(function (a, b) { return best.towns[b] - best.towns[a]; })[0];
+        var missing = S.MODE_ORDER.filter(function (k) { return !best.modes[k] && (!state.unlocked || k === 'bus' || state.unlocked[k]); }).map(function (k) { return MODE_NAMES[k] || k; });
+        return 'Best: the ' + (town || 'biggest') + ' network · missing: ' + (missing.join(', ') || 'none');
+      }
+      case 'worldhub': {
+        var ap = {}; lines.forEach(function (L) { if (!S.MODES[L.mode].straight || L.vehicles <= 0) return; L.stations.forEach(function (id) { var cs = ap[id] = ap[id] || {}; L.stations.forEach(function (o) { var q = sMap.get(o); if (q && q.cc && CONTINENT[q.cc]) cs[CONTINENT[q.cc]] = 1; }); }); });
+        var bid = null; Object.keys(ap).forEach(function (id) { if (!bid || Object.keys(ap[id]).length > Object.keys(ap[bid]).length) bid = id; });
+        if (!bid) return ''; var bq = sMap.get(+bid);
+        return 'Closest: ' + (bq ? bq.name : bid) + ' (' + Object.keys(ap[bid]).join(', ') + ')';
+      }
+      case 'airline': return topLine(function (L) { var ls = stats.lines[L.id]; return L.mode === 'plane' && ls ? ls.riders : null; }, function (v) { return num(v) + ' a day'; });
+      case 'starline': return topLine(function (L) { var ls = stats.lines[L.id]; return ls ? ls.profit : null; }, function (v) { return money(v) + ' a day'; });
+      case 'busyline': return topLine(function (L) { var ls = stats.lines[L.id]; return ls ? ls.riders : null; }, function (v) { return num(v) + ' a day'; });
+      case 'linelen': return topLine(function (L) { return S.lineLenM(state, L, sMap) / 1000; }, function (v) { return num(v) + ' km'; });
+      case 'longflight': return topLine(function (L) { return S.MODES[L.mode].straight ? S.lineLenM(state, L, sMap) / 1000 : null; }, function (v) { return num(v) + ' km'; });
+      case 'longstops': return topLine(function (L) { return S.stopCount ? S.stopCount(L) : L.stations.length; }, function (v) { return v + ' stops'; });
+      case 'loop': return topLine(function (L) { return S.isLoop && S.isLoop(L) ? S.stopCount(L) : null; }, function (v) { return v + ' stops'; });
+    }
+    return '';
   }
 
   function makeGoal(state, key, m) {
