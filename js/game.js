@@ -1157,7 +1157,7 @@
       else if (ev.type === 'over') showOver();
       else if (ev.type === 'goal') toast('Goal done: ' + ev.goal.title + '. +' + fmt(ev.goal.reward), 5200);
       else if (ev.type === 'goalExpired') toast('Contract ran out: ' + ev.goal.title, 4200);
-      else if (ev.type === 'goalRetired') toast('Goal retired after 90 days: ' + ev.goal.title + '. A new one takes its place.', 4800);
+      else if (ev.type === 'goalRetired') toast('Goal missed after 90 days: ' + ev.goal.title + '. A new one takes its place.', 4800);
       else if (ev.type === 'event') toast((ev.event.good ? 'Good news: ' : 'Trouble: ') + ev.event.title, 5200);
       else if (ev.type === 'eventEnd') toast('Over: ' + ev.event.title, 3000);
       else if (ev.type === 'reqNew') { pumpReqNames(); toast('🏛 New request from ' + ev.req.town + ': ' + (ev.req.type === 'link' ? 'a big contract to ' + (ev.req.dbName || 'a city far away') + ', ' + ev.req.km + ' km' : ev.req.type === 'ferry' ? 'a ferry to ' + ev.req.place : ev.req.type === 'stlink' ? 'join ' + ev.req.place + ' and ' + ev.req.toName : ev.req.type === 'feeder' ? 'a local line for ' + ev.req.place : ev.req.type === 'twin' ? 'twin towns with ' + ev.req.place + ', ' + ev.req.km + ' km' : ev.req.type === 'poi' ? ev.req.place + ' needs a stop' : ev.req.type === 'airport' ? 'join it to its airport, ' + ev.req.place : ev.req.type === 'border' ? (ev.req.dbName || 'a town') + ' across the border wants a link' : ev.req.type === 'fresh' ? 'it wants lines of its own' : ev.req.type === 'area' ? 'a neighbourhood wants a stop' : 'a town nearby wants a link') + '. See Goals › Requests.', 5200); }
@@ -2066,9 +2066,9 @@
       });
     }
     if (G.missed && G.missed.length) {
-      h += '<div class="muted small"><b>Recently missed</b></div>';
+      h += '<div class="muted small"><b>Recently missed</b> <span class="muted">(including goals still open after ' + (window.TGGoals && TGGoals.RETIRE_DAYS || 90) + ' days)</span></div>';
       G.missed.slice(0, 5).forEach(function (d) {
-        h += '<div class="lrow muted small"><span>Day ' + d.day + ' · ' + esc(d.title) + '</span><span class="grow"></span><span class="neg">missed</span></div>';
+        h += '<div class="lrow muted small"><span>Day ' + d.day + ' · ' + esc(d.title) + (d.retired ? ' (after 90 days)' : '') + '</span><span class="grow"></span><span class="neg">missed</span></div>';
       });
     } else if (G.failed) h += '<div class="muted small">Contracts missed before this update were not recorded by name.</div>';
     return h;
