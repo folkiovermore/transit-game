@@ -535,17 +535,26 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, V.w, V.h);
     if (!state) return;
-    if (noTiles()) drawGrid();
-    drawBlocks();
-    drawMarkers();
-    drawCatchments();
-    drawLines();
-    drawVehicles(dt);
-    drawPreview();
-    drawLandmarks();
-    drawWalks();
-    drawStations();
-    drawTrip();
+    // v111: each layer on its own, so one that fails (a marker, say) can't stop the lines and stations from being drawn
+    layer('grid', function () { if (noTiles()) drawGrid(); });
+    layer('blocks', drawBlocks);
+    layer('markers', drawMarkers);
+    layer('catchments', drawCatchments);
+    layer('lines', drawLines);
+    layer('vehicles', function () { drawVehicles(dt); });
+    layer('preview', drawPreview);
+    layer('landmarks', drawLandmarks);
+    layer('walks', drawWalks);
+    layer('stations', drawStations);
+    layer('trip', drawTrip);
+  }
+  var layerErr = {};
+  function layer(name, f) {
+    try { f(); }
+    catch (e) {
+      if (!layerErr[name]) { layerErr[name] = 1; console.error('Transit Game: the ' + name + ' layer failed to draw', e); }
+      ctx.setLineDash([]); ctx.globalAlpha = 1; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    }
   }
 
   function resizeCanvas() {
