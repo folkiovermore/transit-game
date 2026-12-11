@@ -754,7 +754,7 @@
   }
 
   function selectStation(id) {
-    ui.renamingStation = false; ui.selStation = id; ui.selLine = null; ui.sheet = 'station'; renderSheet(); renderDock();
+    ui.renamingStation = false; ui.fromNoName = false; ui.selStation = id; ui.selLine = null; ui.sheet = 'station'; renderSheet(); renderDock();
   }
   function selectLine(id) {
     ui.renaming = false; ui.pickingColor = false; ui.pickingTier = false; ui.selLine = id; ui.selStation = null; ui.sheet = 'line'; renderSheet();
@@ -1556,6 +1556,7 @@
     else if (ui.sheet === 'branch') html = sheetBranch();
     else if (ui.sheet === 'trip') html = sheetTrip();
     else if (ui.sheet === 'cities') html = sheetCities();
+    else if (ui.sheet === 'noname') html = sheetNoName();
     else if (ui.sheet === 'city') html = sheetCity();
     el.innerHTML = html;
     if (ui.sheet === 'search' && ui.search && ui.search.focus) { ui.search.focus = false; var si0 = $('searchInput'); if (si0) { si0.focus(); si0.select(); } }
@@ -1866,7 +1867,8 @@
       '<div><b>' + num(vehicles) + '</b><span>vehicles</span></div>' +
       '<div><b>' + num(km) + '</b><span>km of routes</span></div>' +
       '<div><b>' + Object.keys(countriesServed()).length + '</b><span>countries</span></div>' +
-      '<button type="button" class="statlink" data-act="cities"><b>Cities ›</b><span>towns you serve</span></button></div>';
+      '<button type="button" class="statlink" data-act="cities"><b>Cities ›</b><span>towns you serve</span></button>' +
+      (streetStops().length ? '<button type="button" class="statlink" data-act="noname"><b>' + streetStops().length + ' ›</b><span>stops named after a street</span></button>' : '') + '</div>';
     h += '<div class="chartbox"><div class="lrow"><b>Within reach of a stop</b></div>' +
       '<div class="lrow muted small"><span>Residents</span><span class="grow"></span><span>' + num(cov.popReached) + ' of ' + num(cov.pop) + ' (' + pct(cov.popReached, cov.pop) + '%)</span></div>' +
       '<span class="bar"><span style="width:' + pct(cov.popReached, cov.pop) + '%;background:#FFB454"></span></span>' +
@@ -2121,6 +2123,29 @@
   function lvActive() { var v = lv(); return v.mode !== 'all' || v.status !== 'all' || v.country !== 'all' || !!v.q; }
 
   /* Countries come from the stop names (Nominatim). Stops not named yet have no country. */
+  /* v121: stops on lines that never got a real stop's name (no real stop matched, no name typed): the nearest street's name instead */
+  function streetStops() {
+    var on = {}; state.lines.forEach(function (L) { if (L.stations.length >= 2) L.stations.forEach(function (id) { on[id] = 1; }); });
+    return state.stations.filter(function (s0) { return on[s0.id] && !s0.real && !s0.custom; });
+  }
+  function sheetNoName() {
+    var list = streetStops(), sMap = S.stationMap(state), towns = {};
+    var h = head('Stops named after a street', list.length + (list.length === 1 ? ' stop' : ' stops') + ' on your lines', 'stats');
+    h += '<div class="muted small">No real stop was matched for these, so they carry the nearest street\'s name. Tap one to go there: <b>Use the real stop here</b> or <b>Rename</b> fixes it. Some villages have no real stop on OpenStreetMap; typing a name is the way there.</div>';
+    if (list.length) h += '<button type="button" class="btn" data-act="nnall">Look up the real stop for all ' + list.length + '</button>';
+    list.forEach(function (s0) { var k = (s0.cc || '') + '|' + (s0.town || 'Town not known yet'); (towns[k] = towns[k] || []).push(s0); });
+    Object.keys(towns).sort(function (a, b) { return towns[b].length - towns[a].length || a.localeCompare(b); }).forEach(function (k) {
+      var cc = k.split('|')[0], town = k.split('|')[1];
+      h += '<div class="muted small" style="margin-top:6px"><b>' + flagOf(cc) + ' ' + esc(town) + '</b> · ' + towns[k].length + '</div>';
+      towns[k].forEach(function (s0) {
+        var ls = state.lines.filter(function (L) { return L.stations.length >= 2 && L.stations.indexOf(s0.id) >= 0; });
+        h += '<button type="button" class="cityrow" data-act="nnstop" data-id="' + s0.id + '"><span class="cname"><b>' + esc(s0.name) + '</b><span class="muted small">' +
+          ls.slice(0, 2).map(function (L) { return esc(lineRaw(L)); }).join(' · ') + (ls.length > 2 ? ' +' + (ls.length - 2) : '') + '</span></span><span class="cnum">›</span></button>';
+      });
+    });
+    if (!list.length) h += '<div class="card muted">Every stop on your lines has a real or typed name. 🎉</div>';
+    return h;
+  }
   function countriesServed() {   // v118: country codes of stops on working lines
     var out = {}, sMap = S.stationMap(state);
     state.lines.forEach(function (L) { if (L.stations.length >= 2 && L.vehicles > 0) L.stations.forEach(function (id) { var q = sMap.get(id); if (q && q.cc) out[q.cc] = 1; }); });
@@ -2281,7 +2306,7 @@
     var r = catchRadiusFor(s.id) || MODES.bus.catchM / S.mScale(state, s.y), pop = 0, jobs = 0;
     state.blocks.forEach(function (b) { if (Math.hypot(b.x - s.x, b.y - s.y) <= r) { pop += b.pop; jobs += b.jobs; } });
     var waiting = state.stats && state.stats.waiting[s.id] || 0;
-    var h = head(esc(s.name), serving.length ? 'Served by ' + serving.length + (serving.length > 1 ? ' lines' : ' line') : 'No lines yet');
+    var h = head(esc(s.name), serving.length ? 'Served by ' + serving.length + (serving.length > 1 ? ' lines' : ' line') : 'No lines yet', ui.fromNoName ? 'noname' : null);
     h += '<div class="chips">' + serving.map(function (L) { return '<button type="button" class="chip chipbtn" data-act="gotoline" data-id="' + L.id + '"><span class="dot" style="background:' + L.color + '"></span>' + lineName(L) + ' ›</button>'; }).join('') + '</div>';   // v89: tap a line to open it
     if (serving.length) {
       h += '<div class="rmlines">' + serving.map(function (L) {
@@ -2421,6 +2446,9 @@
       case 'tripagain': followPassenger(id, ui.trip ? ui.trip.kindAsked : 'any'); break;
       case 'tripkind': followPassenger(id, t.getAttribute('data-k')); break;
       case 'tripstop': ui.trip = null; selectStation(id); break;
+      case 'noname': ui.sheet = 'noname'; ui.fromNoName = false; ui.selLine = null; ui.selStation = null; renderSheet(); renderDock(); break;
+      case 'nnstop': { var ns = S.stationMap(state).get(id); if (ns) { map.setView(map.unproject(L.point(centerPx.x + ns.x, centerPx.y + ns.y), Z), Math.max(map.getZoom(), 15), { animate: true }); selectStation(ns.id); ui.fromNoName = true; renderSheet(); } break; }
+      case 'nnall': { var nl = streetStops(); if (confirm('Look up the real stop for all ' + nl.length + ' stops? Each one found moves onto the real stop (where spacing allows) and takes its name. Names you typed are kept.')) { nl.forEach(function (s0) { queueReal(s0.id, modeOfStation(s0.id), true); }); toast('Looking up ' + nl.length + ' stops, about one a second'); } break; }
       case 'cities': ui.sheet = 'cities'; ui.selLine = null; ui.selStation = null; renderSheet(); renderDock(); break;
       case 'lookuptowns': queueUnnamed(); renderSheet(); break;
       case 'city': ui.cityKey = t.getAttribute('data-key'); ui.sheet = 'city'; renderSheet(); $('sheet').scrollTop = 0; break;

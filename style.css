@@ -217,3 +217,4 @@ input.search { width: 100%; box-sizing: border-box; margin-top: 10px; padding: 1
 /* v119 */
 .goalcard .pos { white-space: nowrap; }   /* the reward stays on one line: "+€2.80M", not "+" above it */
 .goalhint { color: #E8D9A8; }
+.sheet > .btn, .sheet > .btnrow, .sheet > .cityrow { flex-shrink: 0; }   /* v121: no squeezed buttons or rows in a full panel */
