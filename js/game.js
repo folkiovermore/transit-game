@@ -2050,6 +2050,7 @@
         '<span class="muted">' + labels[g.kind] + ' · ' + esc(g.desc) + '</span>' +
         '<span class="bar"><span style="width:' + Math.round(p.frac * 100) + '%;background:#6FD08C"></span></span>' +
         '<span class="lrow muted small"><span' + (p.bad ? ' class="neg"' : '') + '>' + esc(p.bad || p.text) + '</span><span class="grow"></span><span>' + left + '</span></span>' +
+        (p.hint ? '<span class="muted small goalhint">💡 ' + esc(p.hint) + '</span>' : '') +
         '<span class="lrow">' + (g.spot || g.towns ? '<button type="button" class="btn small" data-act="gotospot" data-id="' + g.id + '">Show on map</button>' : '') + '<span class="grow"></span><button type="button" class="btn small" data-act="skipgoal" data-id="' + g.id + '">Skip</button></span></div>';
     });
     var evs = T.activeEvents(state);
