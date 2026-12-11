@@ -2066,9 +2066,9 @@
       });
     }
     if (G.missed && G.missed.length) {
-      h += '<div class="muted small"><b>Recently missed</b></div>';
+      h += '<div class="muted small"><b>Recently missed or retired</b> <span class="muted">(retired: still open after ' + (window.TGGoals && TGGoals.RETIRE_DAYS || 90) + ' days, no penalty)</span></div>';
       G.missed.slice(0, 5).forEach(function (d) {
-        h += '<div class="lrow muted small"><span>Day ' + d.day + ' · ' + esc(d.title) + '</span><span class="grow"></span><span class="neg">missed</span></div>';
+        h += '<div class="lrow muted small"><span>Day ' + d.day + ' · ' + esc(d.title) + '</span><span class="grow"></span>' + (d.retired ? '<span class="muted">retired</span>' : '<span class="neg">missed</span>') + '</div>';
       });
     } else if (G.failed) h += '<div class="muted small">Contracts missed before this update were not recorded by name.</div>';
     return h;

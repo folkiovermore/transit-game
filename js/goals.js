@@ -918,6 +918,9 @@
       } else if (g.deadline === undefined && g.start !== undefined && state.day - g.start >= (LONG_GOALS[g.key] ? 2 * RETIRE_DAYS : RETIRE_DAYS)) {   // v106: corridors and capitals get 180 days
         // v102: open-ended goals that sat unfinished for 90 days are retired, no penalty, so they don't block a slot for ever
         G.retired = (G.retired || 0) + 1; remember(G, g.key);
+        if (!G.missed) G.missed = [];   // v116: listed with the missed ones, marked retired, so it doesn't just vanish
+        G.missed.unshift({ title: g.title, day: state.day, retired: 1 });
+        if (G.missed.length > 25) G.missed.pop();
         out.push({ type: 'goalRetired', goal: g });
       } else keep.push(g);
     });
@@ -1879,7 +1882,7 @@
 
   var api = {
     ensure: ensureGoals, check: function (s) { return check(s); }, achList: achList, ACH_GROUPS: GROUPS, checkAch: checkAch, skip: skip, progress: progress, metrics: metrics, fx: fx, seasonOf: seasonOf, SEASONS: SEASONS,
-    activeEvents: activeEvents, ensureReq: ensureReq, reqProgress: reqProgress, reqNearest: reqNearest, SPOT_M: SPOT_M, corridorLegs: corridorLegs, firstOpenLeg: firstOpenLeg, capitalsJoined: capitalsJoined, journeyStep: journeyStep, journeyName: journeyName, abandonJourney: abandonJourney, makeJourney: makeJourney, checkJourney: checkJourney, POI_KINDS: POI_KINDS, netGroups: netGroups, setPlaces: setPlaces, makeLink: makeLink, declineRequest: declineRequest, moodOf: moodOf, makeRequest: makeRequest, checkRequests: checkRequests, spawnEvent: spawnEvent, EVENT_TYPES: EVENT_TYPES, GOAL_TYPES: Object.keys(MAKERS), makeGoal: function (state, key) { return makeGoal(state, key, metrics(state)); }, YEAR: YEAR
+    activeEvents: activeEvents, ensureReq: ensureReq, reqProgress: reqProgress, reqNearest: reqNearest, SPOT_M: SPOT_M, RETIRE_DAYS: RETIRE_DAYS, corridorLegs: corridorLegs, firstOpenLeg: firstOpenLeg, capitalsJoined: capitalsJoined, journeyStep: journeyStep, journeyName: journeyName, abandonJourney: abandonJourney, makeJourney: makeJourney, checkJourney: checkJourney, POI_KINDS: POI_KINDS, netGroups: netGroups, setPlaces: setPlaces, makeLink: makeLink, declineRequest: declineRequest, moodOf: moodOf, makeRequest: makeRequest, checkRequests: checkRequests, spawnEvent: spawnEvent, EVENT_TYPES: EVENT_TYPES, GOAL_TYPES: Object.keys(MAKERS), makeGoal: function (state, key) { return makeGoal(state, key, metrics(state)); }, YEAR: YEAR
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TGGoals = api;
