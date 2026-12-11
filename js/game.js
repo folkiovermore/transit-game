@@ -13,6 +13,7 @@
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function fmt(v) { return S.fmtMoney(v); }
+  function newMoney(t) { return String(t).replace(/€(\d{4,}(?:\.\d+)?)M/g, function (m0, v) { return fmt(+v * 1e6); }); }   // v125: goal titles saved before v118 (€52200.0M → €52.2B)
   function num(v) { return Math.round(v).toLocaleString('en-IE'); }
   function big(v) { var a = Math.abs(v); return a >= 1e9 ? (v / 1e9).toFixed(a >= 1e10 ? 1 : 2) + ' bn' : a >= 1e7 ? (v / 1e6).toFixed(1) + 'M' : num(v); }   // v118: short form for tiles
 
@@ -2045,8 +2046,9 @@
     h += '<div class="muted small"><b>Active goals</b>, paid when done</div>';
     G.active.forEach(function (g) {
       var p = T.progress(state, g, m);
-      var left = g.deadline !== undefined ? Math.max(0, g.deadline - state.day + 1) + ' days left' : '';
-      h += '<div class="card goalcard"><span class="lrow"><b>' + esc(g.title) + '</b><span class="grow"></span><span class="pos">+' + fmt(g.reward) + '</span></span>' +
+      var left = g.deadline !== undefined ? Math.max(0, g.deadline - state.day + 1) + ' days left'
+        : g.start !== undefined && T.goalDays ? (function () { var d = Math.max(1, g.start + T.goalDays(g) - state.day); return d <= 10 ? '<span class="neg">missed in ' + d + (d === 1 ? ' day' : ' days') + '</span>' : 'missed in ' + d + ' days'; })() : '';   // v125
+      h += '<div class="card goalcard"><span class="lrow"><b>' + esc(newMoney(g.title)) + '</b><span class="grow"></span><span class="pos">+' + fmt(g.reward) + '</span></span>' +
         '<span class="muted">' + labels[g.kind] + ' · ' + esc(g.desc) + '</span>' +
         '<span class="bar"><span style="width:' + Math.round(p.frac * 100) + '%;background:#6FD08C"></span></span>' +
         '<span class="lrow muted small"><span' + (p.bad ? ' class="neg"' : '') + '>' + esc(p.bad || p.text) + '</span><span class="grow"></span><span>' + left + '</span></span>' +
@@ -2065,13 +2067,13 @@
     if (G.done.length) {
       h += '<div class="muted small"><b>Recently done</b></div>';
       G.done.slice(0, 5).forEach(function (d) {
-        h += '<div class="lrow muted small"><span>Day ' + d.day + ' · ' + esc(d.title) + '</span><span class="grow"></span><span class="pos">+' + fmt(d.reward) + '</span></div>';
+        h += '<div class="lrow muted small"><span>Day ' + d.day + ' · ' + esc(newMoney(d.title)) + '</span><span class="grow"></span><span class="pos">+' + fmt(d.reward) + '</span></div>';
       });
     }
     if (G.missed && G.missed.length) {
       h += '<div class="muted small"><b>Recently missed</b> <span class="muted">(including goals still open after ' + (window.TGGoals && TGGoals.RETIRE_DAYS || 90) + ' days)</span></div>';
       G.missed.slice(0, 5).forEach(function (d) {
-        h += '<div class="lrow muted small"><span>Day ' + d.day + ' · ' + esc(d.title) + (d.retired ? ' (after 90 days)' : '') + '</span><span class="grow"></span><span class="neg">missed</span></div>';
+        h += '<div class="lrow muted small"><span>Day ' + d.day + ' · ' + esc(newMoney(d.title)) + (d.retired ? ' (after 90 days)' : '') + '</span><span class="grow"></span><span class="neg">missed</span></div>';
       });
     } else if (G.failed) h += '<div class="muted small">Contracts missed before this update were not recorded by name.</div>';
     return h;
