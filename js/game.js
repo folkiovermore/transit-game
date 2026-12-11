@@ -42,8 +42,21 @@
     var sz = map.getSize(), c = map.project(map.getCenter(), Z);
     V = { cx: c.x - centerPx.x, cy: c.y - centerPx.y, s: map.getZoomScale(map.getZoom(), Z), w: sz.x, h: sz.y };
   }
-  function toScreen(p) { return { x: (p.x - V.cx) * V.s + V.w / 2, y: (p.y - V.cy) * V.s + V.h / 2 }; }
-  function toGame(sx, sy) { return { x: (sx - V.w / 2) / V.s + V.cx, y: (sy - V.h / 2) / V.s + V.cy }; }
+  /* v113: the map repeats past 180°. OX is the offset (in game units, a multiple of the world width) of the copy of the world being
+     drawn or tapped; it is 0 except while one of those runs, so everything else sees the one real copy. */
+  var OX = 0;
+  function toScreen(p) { return { x: (p.x + OX - V.cx) * V.s + V.w / 2, y: (p.y - V.cy) * V.s + V.h / 2 }; }
+  function toGame(sx, sy) { return { x: (sx - V.w / 2) / V.s + V.cx - OX, y: (sy - V.h / 2) / V.s + V.cy }; }
+  function worldLeft() { return state && state.center && state.wsz ? -(state.center.lng + 180) / 360 * state.wsz : 0; }
+  function copyAt(gx) { return state && state.wsz ? Math.floor((gx - worldLeft()) / state.wsz) * state.wsz : 0; }   // offset of the copy under a game x (OX = 0)
+  function copyOffsets() {   // offsets of every copy of the world on screen (at most 5)
+    if (!state || !state.wsz || !state.center) return [0];
+    var o = OX; OX = 0;
+    var a = copyAt(toGame(0, 0).x), b = copyAt(toGame(V.w, 0).x), out = [];
+    OX = o;
+    for (var k = a; k <= b && out.length < 5; k += state.wsz) out.push(k);
+    return out.length ? out : [0];
+  }
   function lineWidth() { return Math.max(4, Math.min(9, 7 * Math.pow(V.s, 0.3))); }
   function stationRadius() { return Math.max(5.5, Math.min(12, 8 * Math.pow(V.s, 0.4))); }
 
@@ -132,9 +145,9 @@
   /* Shows which parts of the map have real homes and jobs loaded. */
   function drawChunks() {
     if (state.source !== 'osm' || !state.wsz || !window.TGOsm || !centerPx) return;
-    var tl = map.unproject(L.point(centerPx.x + V.cx - V.w / 2 / V.s, centerPx.y + V.cy - V.h / 2 / V.s), Z);
-    var br = map.unproject(L.point(centerPx.x + V.cx + V.w / 2 / V.s, centerPx.y + V.cy + V.h / 2 / V.s), Z);
-    var keys = TGOsm.chunksIn({ s: br.lat, n: tl.lat, w: tl.lng, e: br.lng });
+    var tl = map.unproject(L.point(centerPx.x + V.cx - OX - V.w / 2 / V.s, centerPx.y + V.cy - V.h / 2 / V.s), Z);   // v113: this copy's part of the view
+    var br = map.unproject(L.point(centerPx.x + V.cx - OX + V.w / 2 / V.s, centerPx.y + V.cy + V.h / 2 / V.s), Z);
+    var keys = TGOsm.chunksIn({ s: br.lat, n: tl.lat, w: Math.max(-180, tl.lng), e: Math.min(180, br.lng) });
     if (keys.length > 40) return;
     ctx.save();
     ctx.font = '600 13px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -155,7 +168,7 @@
         }
       }
     });
-    if (map.getZoom() < LOAD_ZOOM && keys.some(function (k) { return !(state.chunks && state.chunks[k]); })) {
+    if (OX === ui.mainOX && map.getZoom() < LOAD_ZOOM && keys.some(function (k) { return !(state.chunks && state.chunks[k]); })) {
       ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.fillText('Zoom in closer to load homes and jobs in the dark areas', V.w / 2, V.h * 0.3);
     }
     ctx.restore();
@@ -561,16 +574,23 @@
     if (!state) return;
     // v111: each layer on its own, so one that fails (a marker, say) can't stop the lines and stations from being drawn
     layer('grid', function () { if (noTiles()) drawGrid(); });
-    layer('blocks', drawBlocks);
-    layer('markers', drawMarkers);
-    layer('catchments', drawCatchments);
-    layer('lines', drawLines);
-    layer('vehicles', function () { drawVehicles(dt); });
-    layer('preview', drawPreview);
-    layer('landmarks', drawLandmarks);
-    layer('walks', drawWalks);
-    layer('stations', drawStations);
-    layer('trip', drawTrip);
+    // v113: everything else once for each copy of the world on screen, so lines and stops show on both sides of 180°
+    var offs = copyOffsets(), hoverCopy = ui.hover ? copyAt(toGame(ui.hover.x, ui.hover.y).x) : 0;
+    ui.mainOX = copyAt(V.cx);
+    offs.forEach(function (ox, i) {
+      OX = ox;
+      layer('blocks', drawBlocks);
+      layer('markers', drawMarkers);
+      layer('catchments', drawCatchments);
+      layer('lines', drawLines);
+      layer('vehicles', function () { drawVehicles(i === 0 ? dt : 0); });   // vehicles move once a frame, not once per copy
+      if (ox === hoverCopy) layer('preview', drawPreview);
+      layer('landmarks', drawLandmarks);
+      layer('walks', drawWalks);
+      layer('stations', drawStations);
+      layer('trip', drawTrip);
+    });
+    OX = 0;
   }
   var layerErr = {};
   function layer(name, f) {
@@ -618,7 +638,8 @@
   function onTap(cp) {
     if (!state || state.over) return;
     updateView();
-    var g = toGame(cp.x, cp.y), hit = stationAt(cp);
+    var g = toGame(cp.x, cp.y), ox = copyAt(g.x);
+    OX = ox; g = toGame(cp.x, cp.y); var hit = stationAt(cp); OX = 0;   // v113: a tap on another copy of the world is a tap on the real map
     if (ui.editing) return editTap(g, hit);
     if (ui.branchPick) {   // v85: choosing where a branch leaves the line
       var BL = S.lineById(state, ui.branchPick);
@@ -2755,8 +2776,12 @@
     var c = map.getCenter(), now = Date.now(), keys = [], coreOrder = false;
     function fresh(k) { return !(state.chunks && state.chunks[k]) && !inFlight[k] && !skippedKeys[k] && !(chunkFailed[k] && now - chunkFailed[k] < 90000); }
     if (map.getZoom() >= LOAD_ZOOM && !bulk.on) {   // while the queue runs, looking around the map loads nothing; it resumes when the queue is done or stopped
-      var bd = map.getBounds();
-      keys = TGOsm.chunksIn({ s: bd.getSouth(), n: bd.getNorth(), w: bd.getWest(), e: bd.getEast() }).filter(fresh);
+      var bd = map.getBounds(), sh = 360 * Math.floor((c.lng + 180) / 360), bw = bd.getWest() - sh, be = bd.getEast() - sh;   // v113: past 180° the view is on another copy of the world
+      c = L.latLng(c.lat, c.lng - sh);
+      keys = TGOsm.chunksIn({ s: bd.getSouth(), n: bd.getNorth(), w: Math.max(-180, bw), e: Math.min(180, be) });
+      if (bw < -180) keys = keys.concat(TGOsm.chunksIn({ s: bd.getSouth(), n: bd.getNorth(), w: bw + 360, e: 180 }));
+      if (be > 180) keys = keys.concat(TGOsm.chunksIn({ s: bd.getSouth(), n: bd.getNorth(), w: -180, e: be - 360 }));
+      keys = keys.filter(fresh);
     }
     if (!keys.length && bulk.on) {
       var ni = needInfo();
