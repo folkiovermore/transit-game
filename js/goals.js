@@ -297,7 +297,20 @@
   function ensureGoals(state) {
     if (!state.goals) state.goals = { active: [], done: [], count: 0, failed: 0, earned: 0, nextId: 1 };
     ensureEv(state);
-    return state.goals;
+    var G = state.goals;
+    // v117: the 6 goals retired in Monika's game before v116 kept no record; put them in the missed list once (titles and days from her
+    // day-1289 to day-1494 saves: a goal is retired on the day it turns 90 days old; the first two on loading v102 on day 1289)
+    if (!G.rbf) {
+      G.rbf = 1;
+      var past = [['Airline: 120,000 riders a day on one route', 1289], ['Save up €29715.8M', 1289], ['A star line: €82.5M a day', 1381], ['28 walking interchanges', 1417], ['Run lines in 7 separate places', 1471], ['Serve 530 landmarks', 1478]];
+      if ((G.retired || 0) >= 2 && G.count >= 75 && !(G.missed || []).some(function (d) { return d.retired; })) {
+        G.missed = G.missed || [];
+        past.slice(0, G.retired).forEach(function (p) { if (state.day >= p[1]) G.missed.push({ title: p[0], day: p[1], retired: 1 }); });
+        G.missed.sort(function (a, b) { return b.day - a.day; });
+        if (G.missed.length > 25) G.missed.length = 25;
+      }
+    }
+    return G;
   }
 
   function metrics(state) {
