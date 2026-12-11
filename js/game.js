@@ -48,6 +48,19 @@
   function stationRadius() { return Math.max(5.5, Math.min(12, 8 * Math.pow(V.s, 0.4))); }
 
   /* ---------- line layout (routing + bundling) ---------- */
+  /* v112: stops placed on the next copy of the world (past 180°, e.g. Santiago at 289° E on the day-1437 save) are moved back onto the
+     real one; one without a country then gets its town and country looked up again, and its area loads like any other. */
+  function fixWrappedStops() {
+    if (!state || !state.wsz || !state.center) return;
+    var n = 0;
+    state.stations.forEach(function (s0) {
+      var nx = S.wrapX(state, s0.x);
+      if (nx === s0.x) return;
+      s0.x = nx; n++;
+      if (!s0.cc) { s0.town = undefined; s0.cc = undefined; }
+    });
+    if (n) { scheduleSave(); setTimeout(function () { toast(n === 1 ? 'A stop past the 180° line was moved back onto the map.' : n + ' stops past the 180° line were moved back onto the map.', 5000); }, 2500); }
+  }
   function relayout() {
     if (!state) return;
     var sMap = S.stationMap(state);
@@ -59,6 +72,11 @@
       if (L.stations.length < 2) { next.set(L.id, { segs: [], base: [], path: [], len: 0, baseLen: 0, t: t }); return; }
       var pts = L.stations.map(function (id) { return sMap.get(id); });
       var straight = !!MODES[L.mode].straight;
+      if (straight && state.wsz) {   // v112: a flight across 180° is drawn the short way: each next airport is moved by a world width when that is shorter
+        var un = [{ x: pts[0].x, y: pts[0].y }];
+        for (var ui0 = 1; ui0 < pts.length; ui0++) un.push({ x: un[ui0 - 1].x + S.wrapDx(pts[ui0].x - un[ui0 - 1].x, state.wsz), y: pts[ui0].y });
+        pts = un;
+      }
       var segs = R.buildSegments(pts, L.flips, straight);
       var base = R.buildBasePath(pts, L.flips, straight);
       if (straight) { next.set(L.id, { segs: segs, base: base, path: base, len: R.pathLength(base), baseLen: R.pathLength(base), t: t }); return; }   // flights are not bundled with other lines
@@ -272,10 +290,10 @@
     });
   }
 
-  function strokePath(pts, width, color, dash) {
+  function strokePath(pts, width, color, dash, ox) {
     if (pts.length < 2) return;
     ctx.beginPath();
-    pts.forEach(function (p, i) { var q = toScreen(p); if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); });
+    pts.forEach(function (p, i) { var q = toScreen(ox ? { x: p.x + ox, y: p.y } : p); if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); });
     ctx.lineWidth = width; ctx.strokeStyle = color; ctx.lineJoin = 'round'; ctx.lineCap = 'butt';
     ctx.setLineDash(dash || []); ctx.stroke(); ctx.setLineDash([]);
   }
@@ -296,7 +314,13 @@
       if (!g || g.path.length < 2 || !lineShown(L)) return;
       var dim = ui.selLine && ui.selLine !== L.id && !ui.editing ? 0.45 : 1;
       ctx.globalAlpha = dim;
-      if (MODES[L.mode].straight) { strokePath(g.path, lw * 0.55, L.color, [lw * 2.2, lw * 1.6]); } else strokePath(g.path, lw, L.color);
+      if (MODES[L.mode].straight) {
+        strokePath(g.path, lw * 0.55, L.color, [lw * 2.2, lw * 1.6]);
+        var w0 = state.wsz, x0w = state.center ? -(state.center.lng + 180) / 360 * state.wsz : 0, mn = Infinity, mx = -Infinity;   // x0w: the world's left edge (180° W)   // v112: the part past 180° is drawn again on the other side
+        g.path.forEach(function (p) { mn = Math.min(mn, p.x); mx = Math.max(mx, p.x); });
+        if (w0 && mx > x0w + w0) strokePath(g.path, lw * 0.55, L.color, [lw * 2.2, lw * 1.6], -w0);
+        if (w0 && mn < x0w) strokePath(g.path, lw * 0.55, L.color, [lw * 2.2, lw * 1.6], w0);
+      } else strokePath(g.path, lw, L.color);
       drawEndBar(g.path[0], g.path[1], lw, L.color);
       drawEndBar(g.path[g.path.length - 1], g.path[g.path.length - 2], lw, L.color);
       ctx.globalAlpha = 1;
@@ -2444,7 +2468,7 @@
     ui.lastS = 0;
     $('start').className = 'overlay hidden';
     $('over').className = 'overlay hidden';
-    relayout(); initCalc(); undoReset(); loadPlaces(); updateAutoNames();
+    fixWrappedStops(); relayout(); initCalc(); undoReset(); loadPlaces(); updateAutoNames();
     if (state.stats && state.stats.lines && calc.ok) requestStats();   // a loaded game shows its saved numbers at once and the worker refreshes them
     else state.stats = S.computeNetwork(state);
     if (window.TGGoals) { TGGoals.ensure(state); var evs0 = TGGoals.check(state); setTimeout(function () { handleEvents(evs0.filter(function (e) { return e.type === 'ach' || e.type === 'achBulk'; })); }, 1500); }

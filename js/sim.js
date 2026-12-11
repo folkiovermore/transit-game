@@ -124,8 +124,17 @@
     return state.mpp * Math.cos(Math.atan(Math.sinh(n))) / state.cos0;
   }
   /* straight = true for planes: they fly in a straight line instead of bending at 45 degrees. */
-  function edgeLenFor(a, b, straight) { return straight ? Math.hypot(b.x - a.x, b.y - a.y) : edgeLenPx(a, b); }
-  function edgeM(state, a, b, straight) { return edgeLenFor(a, b, straight) * mScale(state, (a.y + b.y) / 2); }
+  /* v112: the map wraps at 180°. Flights take the short way across it (Auckland – Santiago over the Pacific), and stops are kept on
+     the one real copy of the world (x + the world x of the game's centre between 0 and the world width state.wsz). */
+  function wrapDx(dx, w) { return w ? dx - w * Math.round(dx / w) : dx; }
+  function worldX0(state) { return (state.center.lng + 180) / 360 * state.wsz; }
+  function wrapX(state, x) {
+    if (!state || !state.wsz || !state.center) return x;
+    var w = state.wsz, X = x + worldX0(state);
+    return x - w * Math.floor(X / w);
+  }
+  function edgeLenFor(a, b, straight, w) { return straight ? Math.hypot(wrapDx(b.x - a.x, w), b.y - a.y) : edgeLenPx(a, b); }
+  function edgeM(state, a, b, straight) { return edgeLenFor(a, b, straight, state.wsz) * mScale(state, (a.y + b.y) / 2); }
   function stationMap(state) {
     var m = new Map();
     state.stations.forEach(function (s) { m.set(s.id, s); });
@@ -134,7 +143,7 @@
   function lineLenPx(state, line, sMap) {
     sMap = sMap || stationMap(state);
     var s = 0;
-    for (var i = 0; i < line.stations.length - 1; i++) s += edgeLenFor(sMap.get(line.stations[i]), sMap.get(line.stations[i + 1]), MODES[line.mode].straight);
+    for (var i = 0; i < line.stations.length - 1; i++) s += edgeLenFor(sMap.get(line.stations[i]), sMap.get(line.stations[i + 1]), MODES[line.mode].straight, state.wsz);
     return s;
   }
   function lineLenM(state, line, sMap) {
@@ -398,7 +407,7 @@
       if (popAt.size < 1 || attrAt.size < 2) return;
       var far = [];
       cells.forEach(function (c) { if (c.w > 0) far.push({ x: c.x / c.w, y: c.y / c.w, w: c.w }); });
-      function distM(ax, ay, bx, by) { return Math.hypot(ax - bx, ay - by) * mScale(state, (ay + by) / 2); }
+      function distM(ax, ay, bx, by) { return Math.hypot(wrapDx(ax - bx, state.wsz), ay - by) * mScale(state, (ay + by) / 2); }
       popAt.forEach(function (pop, so) {
         var a = sMap.get(so); if (!a) return;
         var Z = 0;
@@ -434,7 +443,7 @@
       });
       var far = [];
       cells.forEach(function (c) { if (c.w > 0) far.push({ x: c.x / c.w, y: c.y / c.w, w: c.w }); });
-      function distM(ax, ay, bx, by) { return Math.hypot(ax - bx, ay - by) * mScale(state, (ay + by) / 2); }
+      function distM(ax, ay, bx, by) { return Math.hypot(wrapDx(ax - bx, state.wsz), ay - by) * mScale(state, (ay + by) / 2); }   // v112: across 180° the short way
       // an airport draws visitors to its whole metro area, not just the streets right around it
       airSt.forEach(function (sid) {
         var a = sMap.get(sid); if (!a) return;
@@ -647,6 +656,7 @@
   }
 
   function addStation(state, x, y) {
+    x = wrapX(state, x);   // v112: a stop placed on the next copy of the world (past 180°) goes on the real one
     for (var i = 0; i < state.stations.length; i++) {
       if (Math.hypot(state.stations[i].x - x, state.stations[i].y - y) * mScale(state, y) < BAL.minStationGapM) return { ok: false, msg: 'Too close to another station' };
     }
@@ -654,7 +664,7 @@
     state.balance -= BAL.stationCost;
     var id = state.nextId++;
     state.stations.push({ id: id, x: x, y: y, name: 'Stop ' + id, named: false });
-    return { ok: true, id: id };
+    return { ok: true, id: id, x: x };
   }
 
   function removeStation(state, id) {
@@ -1014,7 +1024,7 @@
     best.delete(sid);
     if (!best.size) return { ok: false, msg: 'From here the network goes nowhere yet' };
 
-    function distM(a, b) { return Math.hypot(a.x - b.x, a.y - b.y) * mScale(state, (a.y + b.y) / 2); }
+    function distM(a, b) { return Math.hypot(wrapDx(a.x - b.x, state.wsz), a.y - b.y) * mScale(state, (a.y + b.y) / 2); }
     // everyday trip: a job nearby (gravity model), at a stop they can reach
     var D0 = BAL.gravityM / mScale(state, home.y), lim = D0 * 6, loc = [], lw = 0, longS = [], gw = 0;
     function pickLocal() {
@@ -1137,7 +1147,7 @@
   }
 
   var api = {
-    coverage: coverage, mScale: mScale, edgeM: edgeM, lineLenM: lineLenM, MODES: MODES, MODE_ORDER: MODE_ORDER, BAL: BAL, COLORS: COLORS,
+    coverage: coverage, mScale: mScale, edgeM: edgeM, wrapX: wrapX, wrapDx: wrapDx, lineLenM: lineLenM, MODES: MODES, MODE_ORDER: MODE_ORDER, BAL: BAL, COLORS: COLORS,
     newState: newState, computeNetwork: computeNetwork, endDay: endDay, isUnlocked: isUnlocked,
     addStation: addStation, removeStation: removeStation, startLine: startLine, addStopToLine: addStopToLine,
     undoLastStop: undoLastStop, insertStopInLine: insertStopInLine, removeStopFromLine: removeStopFromLine, setVehicles: setVehicles, setVehicleCount: setVehicleCount, deleteLine: deleteLine, reverseLine: reverseLine,
