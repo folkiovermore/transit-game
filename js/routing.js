@@ -91,16 +91,19 @@
   function layoutLines(lines, spacing) {
     var legs = [];
     var perLine = new Map();
+    var sides = bundleSides(lines);
     lines.forEach(function (L) {
-      var mine = [];
-      for (var i = 0; i < L.base.length - 1; i++) {
-        var p = L.base[i], q = L.base[i + 1];
+      var mine = [], pieces = [];
+      if (L.segs && L.stops) L.segs.forEach(function (sg, k) { for (var m = 0; m < sg.length - 1; m++) pieces.push([sg[m], sg[m + 1], k]); });
+      else for (var b0 = 0; b0 < L.base.length - 1; b0++) pieces.push([L.base[b0], L.base[b0 + 1], -1]);
+      for (var i = 0; i < pieces.length; i++) {
+        var p = pieces[i][0], q = pieces[i][1];
         var dx = q.x - p.x, dy = q.y - p.y;
         if (Math.hypot(dx, dy) < 1e-6) continue;
         var cls = Math.abs(dy) < 1e-6 ? 'h' : Math.abs(dx) < 1e-6 ? 'v' : (dx * dy > 0 ? 'a' : 'b');
         var C = CLASSES[cls];
         var leg = {
-          lineId: L.id, grp: L.group !== undefined ? L.group : L.id, p: p, q: q, cls: cls, n: C.n,
+          lineId: L.id, grp: L.group !== undefined ? L.group : L.id, p: p, q: q, cls: cls, n: C.n, edge: pieces[i][2],
           tp: p.x * C.d.x + p.y * C.d.y,
           tq: q.x * C.d.x + q.y * C.d.y,
           c: p.x * C.n.x + p.y * C.n.y,
@@ -151,6 +154,21 @@
         mem.forEach(function (i) { var e = ext[list[i].grp] || (ext[list[i].grp] = { lo: Infinity, hi: -Infinity, ivs: [] }); e.lo = Math.min(e.lo, lo[i]); e.hi = Math.max(e.hi, hi[i]); e.ivs.push([lo[i], hi[i]]); });
         var grps = Object.keys(ext).map(Number).sort(function (x, y) { return x - y; });
         if (grps.length < 2) return;   // only one line here: it stays on its own route
+        // v136: lines that share stops keep the same order along the whole bundle, around bends too (like the Oslo metro map): the line
+        // that leaves the bundle to the right runs on the right. Each pair of lines votes, and the stretch is ordered by the votes.
+        var score = {}, pv = {}; grps.forEach(function (gid) { score[gid] = 0; });
+        mem.forEach(function (i) {
+          var a = list[i]; if (a.edge < 0) return;
+          var dx = a.q.x - a.p.x, dy = a.q.y - a.p.y, l = Math.hypot(dx, dy), sgn = sign((-dy / l) * a.n.x + (dx / l) * a.n.y);
+          mem.forEach(function (j) {
+            var b = list[j]; if (b.grp === a.grp) return;
+            var sd = sides.get(a.lineId + '|' + a.edge + '|' + b.lineId);
+            if (!sd) return;
+            var key = a.grp + '|' + b.grp; pv[key] = (pv[key] || 0) + sd * sgn;   // sd > 0: b runs to the right of a, seen in a's direction of travel
+          });
+        });
+        Object.keys(pv).forEach(function (key) { var v = sign(pv[key]), ab = key.split('|'); score[ab[1]] += v; score[ab[0]] -= v; });   // one vote for each two lines
+        grps.sort(function (x, y) { return (score[x] - score[y]) || (x - y); });
         function overlaps(a, b) { return ext[a].ivs.some(function (u) { return ext[b].ivs.some(function (v) { return Math.min(u[1], v[1]) - Math.max(u[0], v[0]) > 0.5; }); }); }
         var lane = {}, nLanes = 0;
         grps.forEach(function (gid) {
@@ -185,6 +203,62 @@
     });
     return result;
   }
+
+  /* v136: for every two lines that share a run of stops, which side of the other each one runs on. The run's ends decide: the line
+     that leaves (or arrives) more to the right takes the right-hand lane, so the lines never swap sides inside the run. A line that
+     ends there counts as going straight on. Returns a Map 'lineA|edge|lineB' -> +1 (B right of A in A's direction) or -1. */
+  function bundleSides(lines) {
+    var out = new Map(), byEdge = new Map(), info = new Map();
+    lines.forEach(function (L) {
+      if (!L.segs || !L.stops) return;
+      info.set(L.id, L);
+      for (var k = 0; k < L.stops.length - 1; k++) {
+        var u = L.stops[k], v = L.stops[k + 1], key = u < v ? u + '-' + v : v + '-' + u;
+        var e = byEdge.get(key); if (!e) byEdge.set(key, e = []);
+        e.push({ L: L, k: k });
+      }
+    });
+    function dep(L, k) { var sg = L.segs[k]; return sg && sg.length > 1 ? unit(sg[0], sg[1]) : null; }                     // leaving stop k
+    function arr(L, k) { var sg = L.segs[k - 1]; return sg && sg.length > 1 ? unit(sg[sg.length - 2], sg[sg.length - 1]) : null; }   // arriving at stop k
+    function ahead(L, k, step) {   // from stop k, the way to the stops after the next one (up to three), in the line's order (step 1) or back (-1)
+      var S0 = L.stops, m = k + step * Math.min(3, step > 0 ? S0.length - 1 - k : k);
+      if (m === k) return null;
+      var p = L.segs[step > 0 ? k : k - 1][step > 0 ? 0 : L.segs[k - 1].length - 1], q = step > 0 ? L.segs[m - 1][L.segs[m - 1].length - 1] : L.segs[m][0];
+      return unit(p, q);
+    }
+    function turn(d, e) { return e ? Math.atan2(d.x * e.y - d.y * e.x, d.x * e.x + d.y * e.y) : 0; }   // > 0: to the right (y points down)
+    byEdge.forEach(function (list) {
+      if (list.length < 2) return;
+      for (var x = 0; x < list.length; x++) for (var y = 0; y < list.length; y++) {
+        var A = list[x].L, B = list[y].L; if (A === B || out.has(A.id + '|' + list[x].k + '|' + B.id)) continue;
+        var SA = A.stops, SB = B.stops, i = list[x].k, j = list[y].k, dir = SB[j] === SA[i] ? 1 : -1;
+        var jb = dir === 1 ? j : j + 1;   // B's index of A's stop i
+        var i0 = i, j0 = jb, i1 = i + 1, j1 = jb + dir;
+        while (i0 > 0 && SB[j0 - dir] !== undefined && SA[i0 - 1] === SB[j0 - dir]) { i0--; j0 -= dir; }
+        while (i1 < SA.length - 1 && SB[j1 + dir] !== undefined && SA[i1 + 1] === SB[j1 + dir]) { i1++; j1 += dir; }
+        var sd = 0, dEnd = arr(A, i1);
+        if (dEnd) {   // where the run ends, in A's direction
+          var ea = i1 < SA.length - 1 ? dep(A, i1) : dEnd;
+          var eb = dir === 1 ? (j1 < SB.length - 1 ? dep(B, j1) : dEnd) : (j1 > 0 ? neg(arr(B, j1)) : dEnd);
+          var t = turn(dEnd, eb) - turn(dEnd, ea);
+          if (Math.abs(t) <= 0.05) t = turn(dEnd, ahead(B, j1, dir)) - turn(dEnd, ahead(A, i1, 1));   // the same way out: where the next stops are
+          if (Math.abs(t) > 0.05) sd = t > 0 ? 1 : -1;
+        }
+        var dSt = dep(A, i0);
+        if (!sd && dSt) {   // otherwise where it starts: the line that comes in from the right runs on the right
+          var aa = i0 > 0 ? arr(A, i0) : dSt;
+          var ab = dir === 1 ? (j0 > 0 ? arr(B, j0) : dSt) : (j0 < SB.length - 1 ? neg(dep(B, j0)) : dSt);
+          var t2 = turn(dSt, ab) - turn(dSt, aa);   // arriving turned more to the right = coming from the left
+          if (Math.abs(t2) <= 0.05) { var ba = ahead(A, i0, -1), bb = ahead(B, j0, -dir); t2 = turn(dSt, bb ? neg(bb) : null) - turn(dSt, ba ? neg(ba) : null); }
+          if (Math.abs(t2) > 0.05) sd = t2 > 0 ? -1 : 1;
+        }
+        if (!sd) sd = A.id < B.id ? 1 : -1;   // nothing to tell them apart: still one fixed order along the whole run
+        for (var m = i0; m < i1; m++) out.set(A.id + '|' + m + '|' + B.id, sd);
+      }
+    });
+    return out;
+  }
+  function neg(d) { return d ? { x: -d.x, y: -d.y } : null; }
 
   /* v129: where two pieces of a line meet but were shifted by different amounts (a line running beside another for part of its way),
      they used to be joined by a short sideways step. At a bend the pieces now meet where their shifted lines cross; along a straight
@@ -333,7 +407,7 @@
     pathLength: pathLength,
     pointAlong: pointAlong,
     distToPath: distToPath,
-    unit: unit
+    unit: unit, _bundleSides: bundleSides
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TGRouting = api;

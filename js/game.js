@@ -76,11 +76,17 @@
     });
     if (n) { scheduleSave(); setTimeout(function () { toast(n === 1 ? 'A stop past the 180° line was moved back onto the map.' : n + ' stops past the 180° line were moved back onto the map.', 5000); }, 2500); }
   }
+  var edgeShape = new Map();   // v136: 'stopA-stopB' -> the shape every line between those two stops uses, and the line it comes from
+  function sharedFlip(lineId, idx) {   // flipping a bend two stops share with other lines flips it for all of them
+    var L = S.lineById(state, lineId), u = L.stations[idx], v = L.stations[idx + 1], sh = edgeShape.get(u < v ? u + '-' + v : v + '-' + u);
+    if (sh && S.lineById(state, sh.line)) S.toggleFlip(state, sh.line, sh.k); else S.toggleFlip(state, lineId, idx);
+  }
   function relayout() {
     if (!state) return;
     var sMap = S.stationMap(state);
     var lw = lineWidth(), spacing = (lw + 2) / V.s;
     var items = [], next = new Map();
+    edgeShape = new Map();
     state.lines.forEach(function (L) {
       var old = gfx.get(L.id);
       var t = old ? old.t : 0;
@@ -94,8 +100,18 @@
       }
       var segs = R.buildSegments(pts, L.flips, straight);
       var base = R.buildBasePath(pts, L.flips, straight);
+      if (!straight) {   // v136: two stops in a row that another line also joins take that line's shape, so lines sharing stops bend together
+        var changed = false;
+        for (var k = 0; k < segs.length; k++) {
+          var u = L.stations[k], v = L.stations[k + 1], key = u < v ? u + '-' + v : v + '-' + u, sh = edgeShape.get(key);
+          if (!sh) { edgeShape.set(key, { pts: u < v ? segs[k] : segs[k].slice().reverse(), line: L.id, k: k }); continue; }
+          var own = u < v ? sh.pts : sh.pts.slice().reverse();
+          if (own.length !== segs[k].length || own.some(function (q, m) { return q.x !== segs[k][m].x || q.y !== segs[k][m].y; })) { segs[k] = own; changed = true; }
+        }
+        if (changed) { base = [segs[0][0]]; segs.forEach(function (sg) { for (var m = 1; m < sg.length; m++) base.push(sg[m]); }); base = base.filter(function (q, m) { return !m || Math.hypot(q.x - base[m - 1].x, q.y - base[m - 1].y) > 0.01; }); }
+      }
       if (straight) { next.set(L.id, { segs: segs, base: base, path: base, len: R.pathLength(base), baseLen: R.pathLength(base), t: t }); return; }   // flights are not bundled with other lines
-      items.push({ id: L.id, base: base, group: L.branchOf || L.id });   // v85: branches are drawn on top of their main line
+      items.push({ id: L.id, base: base, segs: segs, stops: L.stations, group: L.branchOf || L.id });   // v85: branches are drawn on top of their main line
       next.set(L.id, { segs: segs, base: base, path: null, len: 0, baseLen: R.pathLength(base), t: t });
     });
     var lay = R.layoutLines(items, spacing);
@@ -695,7 +711,7 @@
     if (ui.selLine) {
       var idx = segmentHit(ui.selLine, g);
       if (idx >= 0 && MODES[S.lineById(state, ui.selLine).mode].straight) { toast('Flights always go straight'); return; }
-      if (idx >= 0) { S.toggleFlip(state, ui.selLine, idx); toast('Bend flipped'); afterChange(); return; }
+      if (idx >= 0) { sharedFlip(ui.selLine, idx); toast('Bend flipped'); afterChange(); return; }
     }
     var lid = lineHit(g);
     if (lid) return selectLine(lid);
@@ -1310,7 +1326,16 @@
       if (i > 0 && st[i - 1] === b) { i0 = i; dir = -1; break; }
     }
     if (i0 < 0) return leg.ids.map(function (id) { return sm.get(id); });
-    var pts = [], fl = [], n = leg.ids.length - 1;
+    var gf = gfx.get(L.id), n = leg.ids.length - 1;
+    if (gf && gf.segs && gf.segs.length === st.length - 1 && !MODES[L.mode].straight) {   // v136: the shapes as drawn (shared with other lines)
+      var out = [];
+      for (var q = 0; q < n; q++) {
+        var sg = dir === 1 ? gf.segs[i0 + q] : gf.segs[i0 - q - 1].slice().reverse();
+        sg.forEach(function (p, m) { if (!m && out.length) return; out.push(p); });
+      }
+      return out;
+    }
+    var pts = [], fl = [];
     if (dir === 1) { for (var k = 0; k <= n; k++) pts.push(sm.get(st[i0 + k])); fl = L.flips.slice(i0, i0 + n); }
     else { for (var k2 = 0; k2 <= n; k2++) pts.push(sm.get(st[i0 - k2])); fl = L.flips.slice(i0 - n, i0).reverse(); }
     return R.buildBasePath(pts, fl, !!MODES[L.mode].straight);
