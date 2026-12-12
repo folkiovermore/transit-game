@@ -95,7 +95,7 @@ p.muted { margin: 0; line-height: 1.45; }
   .tip { display: none; }
   .sheet { max-height: 44vh; gap: 8px; padding: 12px; }
   .btn { height: 40px; padding: 0 12px; }
-  .toast { bottom: auto; top: calc(var(--safe-t) + 150px); }
+  .toast { bottom: auto; top: calc(var(--safe-t) + 185px); }   /* v130: below the undo and redo row */
 }
 @media (min-width: 900px) {
   .sheet { left: auto; right: 16px; top: 84px; bottom: 110px; width: 390px; max-height: none; }
@@ -104,7 +104,10 @@ p.muted { margin: 0; line-height: 1.45; }
 }
 @media (max-width: 440px) { .dock { gap: 6px; } .dockbtn { width: 62px; } }
 body.dimtiles .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.62) contrast(0.95) saturate(0.45); }
-.loadtag { position: absolute; z-index: 11; left: 12px; bottom: calc(var(--safe-b) + 140px); padding: 6px 12px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); font-size: 12px; pointer-events: none; }
+/* v130: undo, redo and the loading note sit in a row under the top bar, not over the map's bottom buttons */
+.subhud { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; pointer-events: none; }
+.subhud > * { pointer-events: auto; }
+.loadtag { padding: 6px 12px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); font-size: 12px; pointer-events: none; }
 .loadtag.hidden { display: none; }
 .renamerow { display: flex; gap: 8px; }
 .renamerow input { flex: 1; min-width: 0; }
@@ -183,9 +186,10 @@ body.dimtiles .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightne
 .achday { flex: none; text-align: right; }
 
 /* v86: undo, follow a passenger, city pages */
-.undobtn { position: absolute; z-index: 13; left: 12px; bottom: calc(var(--safe-b) + 108px); max-width: calc(100% - 24px); padding: 9px 14px; border-radius: 20px; border: 1px solid var(--line); background: var(--panel); color: #F2F2F2; font: 600 14px system-ui, sans-serif; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: opacity .25s; }
+.undobtn { max-width: 60vw; padding: 7px 12px; border-radius: 20px; border: 1px solid var(--line); background: var(--panel); color: #F2F2F2; font: 600 14px system-ui, sans-serif; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: opacity .25s; }
 .undobtn span { font-weight: 400; opacity: .75; margin-left: 4px; }
-.undobtn.hidden { opacity: 0; pointer-events: none; }
+.undobtn.hidden { display: none; }
+.loadtag { pointer-events: none !important; }
 .trip { list-style: none; margin: 10px 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
 .trip li { display: flex; gap: 10px; align-items: flex-start; line-height: 1.35; }
 .trip li > div { flex: 1; min-width: 0; }

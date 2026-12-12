@@ -36,6 +36,11 @@
     <button type="button" id="searchBtn" class="panel searchbtn" aria-label="Find a place"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg></button>
   </header>
   <div id="banner" class="banner hidden"></div>
+  <div id="subhud" class="subhud">
+    <button type="button" id="undoBtn" class="undobtn hidden" aria-label="Undo the last change"></button>
+    <button type="button" id="redoBtn" class="undobtn hidden" aria-label="Redo what was undone"></button>
+    <div id="loadTag" class="loadtag hidden" role="status"></div>
+  </div>
   </div>
 
   <div id="sheet" class="sheet hidden"></div>
@@ -48,8 +53,6 @@
     <div class="lg"><span class="lgbox dash"></span><span>Dashed square: real data loaded</span></div>
     <div class="lg"><span class="lgbox dark"></span><span>Dark square: not loaded yet, zoom in</span></div>
   </div>
-  <div id="loadTag" class="loadtag hidden" role="status"></div>
-  <button type="button" id="undoBtn" class="undobtn hidden" aria-label="Undo the last change"></button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <div id="start" class="overlay">
