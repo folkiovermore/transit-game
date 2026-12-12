@@ -380,7 +380,8 @@
     var wt = state.stats && state.stats.waiting;
     if (wt) Object.keys(wt).forEach(function (k) { m.waiting += wt[k] || 0; });
     // v83: coverage scans every home and job block, so it is worked out once per new set of numbers (state.stats), not on every goal check
-    var cv = state.stats && state.stats._cov && state.stats._covN === state.blocks.length ? state.stats._cov : S.coverage(state);
+    var cv = state.stats && state.stats.cov && state.stats.cov.n === state.blocks.length ? state.stats.cov   // v127: worked out with the day's numbers
+      : state.stats && state.stats._cov && state.stats._covN === state.blocks.length ? state.stats._cov : S.coverage(state);
     if (state.stats) { try { Object.defineProperty(state.stats, '_cov', { value: cv, enumerable: false, configurable: true, writable: true }); Object.defineProperty(state.stats, '_covN', { value: state.blocks.length, enumerable: false, configurable: true, writable: true }); } catch (e) { /* ignore */ } }
     m.reachPop = cv.popReached; m.reachJobs = cv.jobsReached; m.totalPop = cv.pop; m.totalJobs = cv.jobs;
     // separate places: stops that share a line or sit within 15 km of each other belong together

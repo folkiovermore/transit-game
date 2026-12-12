@@ -9,7 +9,8 @@ self.onmessage = function (ev) {
   st.blocks = blocks;
   try {
     var t0 = Date.now(), stats = TGSim.computeNetwork(st);
-    self.postMessage({ seq: d.seq, stats: stats, ms: Date.now() - t0 });
+    var served = stats._served ? stats._served.slice() : null;   // v127: which blocks have a stop in reach (a copy, so the worker keeps its own)
+    self.postMessage({ seq: d.seq, stats: stats, ms: Date.now() - t0, served: served }, served ? [served.buffer] : []);
   } catch (e) {
     self.postMessage({ seq: d.seq, error: String((e && e.message) || e) });
   }

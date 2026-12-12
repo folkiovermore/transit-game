@@ -1122,6 +1122,7 @@
     calc.lastMs = d.ms;
     if (calc.again) { calc.again = false; sendCalc(); return; }   // something changed while it was working: do it again with the latest network
     state.stats = d.stats;
+    if (d.served) { try { Object.defineProperty(state.stats, '_served', { value: d.served, enumerable: false, configurable: true }); } catch (e) { /* ignore */ } }   // v127: for tomorrow's growth
     calcDone();
   }
   function calcDone() {
@@ -1851,7 +1852,7 @@
 
   function sheetStats() {
     var st = state.stats || { riders: 0, revenue: 0, cost: 0, profit: 0, waiting: {}, lines: {} };
-    var cov = S.coverage(state), vehicles = 0, km = 0, working = 0;
+    var cov = st.cov && st.cov.n === state.blocks.length ? st.cov : S.coverage(state), vehicles = 0, km = 0, working = 0;   // v127: from the last calculation
     state.lines.forEach(function (L) { vehicles += L.vehicles; km += S.lineLenM(state, L) / 1000; if (L.stations.length >= 2) working++; });
     var h = head('Network stats', 'Day ' + state.day);
     h += '<div class="stats">' +
