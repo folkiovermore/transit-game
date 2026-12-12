@@ -181,7 +181,7 @@
       smoothJoins(segs, spacing);
       var pts = [];
       segs.forEach(function (sg) { pts.push(sg.a, sg.b); });
-      result.set(L.id, pts.length ? dedupe(pts) : L.base.slice());
+      result.set(L.id, pts.length ? octilinear(dedupe(pts)) : L.base.slice());
     });
     return result;
   }
@@ -212,7 +212,8 @@
         if (Math.abs(cross) < 1e-3) {
           if (ux * vx + uy * vy <= 0) continue;   // a U-turn: leave it
           var side = Math.abs((Q.a.x - P.b.x) * uy - (Q.a.y - P.b.y) * ux);   // how far apart the two runs are, across
-          var back = Math.min(Math.max(side * 2.5, lt), spacing * 3, lp * 0.45, lq * 0.45);   // gentle, but never a long slanted stretch
+          var along = (Q.a.x - P.b.x) * ux + (Q.a.y - P.b.y) * uy;
+          var back = Math.min(Math.max(side - along, 0), lp * 0.45, lq * 0.45);   // v135: the lane change is at 45 degrees, like on a metro map
           P.b = { x: P.b.x - ux * back / 2, y: P.b.y - uy * back / 2 };
           Q.a = { x: Q.a.x + vx * back / 2, y: Q.a.y + vy * back / 2 };
           segs.splice(i, 1, { a: { x: P.b.x, y: P.b.y }, b: { x: Q.a.x, y: Q.a.y } }); changed = true;
@@ -249,14 +250,48 @@
         var X = { x: A.a.x + dax * t, y: A.a.y + day * t };
         var ta = ((X.x - A.a.x) * ux + (X.y - A.a.y) * uy), tb = ((B.b.x - X.x) * vx + (B.b.y - X.y) * vy);
         if (ta > 0.01 && tb > 0.01 && Math.hypot(X.x - A.b.x, X.y - A.b.y) <= maxMove && Math.hypot(X.x - B.a.x, X.y - B.a.y) <= maxMove) { A.b = X; B.a = { x: X.x, y: X.y }; }
-      } else if (ux * vx + uy * vy > 0) {   // the same direction, shifted sideways: a gentle lane change (about 1 across in 4 along), not a notch
-        var back = Math.min(gap * 2.5, spacing * 3, la * 0.45, lb * 0.45);
+      } else if (ux * vx + uy * vy > 0) {   // the same direction, shifted sideways: a lane change at 45 degrees (v135), not a notch
+        var side = Math.abs((B.a.x - A.b.x) * uy - (B.a.y - A.b.y) * ux), along = (B.a.x - A.b.x) * ux + (B.a.y - A.b.y) * uy;
+        var back = Math.min(Math.max(side - along, 0), la * 0.45, lb * 0.45);
         if (back > 0.01) {
           A.b = { x: A.b.x - ux * back / 2, y: A.b.y - uy * back / 2 };
           B.a = { x: B.a.x + vx * back / 2, y: B.a.y + vy * back / 2 };
         }
       }
     }
+  }
+
+  /* v135: every piece of a drawn line runs at 0, 45 or 90 degrees, like a metro map. A piece left at any other angle (a lane change
+     with no room, or two shifted pieces that could not meet cleanly) becomes one straight and one 45 degree piece, bent the way
+     that turns least from the piece before it. */
+  function octilinear(pts) {
+    if (pts.length < 2) return pts;
+    var out = [pts[0]], prevDir = null;
+    for (var i = 1; i < pts.length; i++) {
+      var a = out[out.length - 1], b = pts[i], dx = b.x - a.x, dy = b.y - a.y, l = Math.hypot(dx, dy);
+      if (l < 1e-6) continue;
+      var ang = Math.atan2(dy, dx) * 180 / Math.PI, r = ((ang % 45) + 45) % 45;
+      if (Math.min(r, 45 - r) > 0.25) {
+        var seg = routeSegment(a, b, prevDir, false, false);
+        for (var k = 1; k < seg.length - 1; k++) out.push(seg[k]);
+      }
+      out.push(b);
+      prevDir = unit(out[out.length - 2], b);
+    }
+    return mergeStraight(dedupe(out));
+  }
+  function mergeStraight(pts) {
+    var out = [pts[0]];
+    for (var i = 1; i < pts.length; i++) {
+      var n = out.length;
+      if (n >= 2) {
+        var a = out[n - 2], b = out[n - 1], c = pts[i];
+        var ux = b.x - a.x, uy = b.y - a.y, vx = c.x - b.x, vy = c.y - b.y;
+        if (Math.abs(ux * vy - uy * vx) < 1e-4 * Math.hypot(ux, uy) * Math.hypot(vx, vy) && ux * vx + uy * vy > 0) { out[n - 1] = c; continue; }
+      }
+      out.push(pts[i]);
+    }
+    return out;
   }
 
   /* Point at distance d along a polyline, plus its heading. */
