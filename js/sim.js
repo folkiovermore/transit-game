@@ -16,7 +16,7 @@
   MODES.coach = { name: 'Coach', speed: 70, cap: 50, trackKm: 120000, platform: 40000, vehicle: 260000, vehicleDay: 420, maintKmDay: 25, minSpacingM: 5000, dwellMin: 6, catchM: 1500, unlockPax: 75000 };
   // v93: high-speed rail (AVE, TGV, ICE, Eurostar): faster than intercity, stations far apart, dear to build
   MODES.hsr = { name: 'High-speed rail', speed: 250, cap: 420, trackKm: 2600000, platform: 1500000, vehicle: 8000000, vehicleDay: 4500, maintKmDay: 220, minSpacingM: 20000, dwellMin: 3, catchM: 3000, unlockPax: 2000000 };
-  MODES.plane = { boardMin: 60, name: 'Plane', speed: 650, cap: 180, trackKm: 3000, platform: 20000000, platDay: 15000, vehicle: 15000000, vehicleDay: 60000, fareMult: 0.2, maintKmDay: 0, minSpacingM: 150000, dwellMin: 35, catchM: 25000, unlockPax: 3000000, straight: true };
+  MODES.plane = { boardMin: 60, name: 'Plane', speed: 850, cap: 180, trackKm: 3000, platform: 20000000, platDay: 15000, vehicle: 15000000, vehicleDay: 60000, fareMult: 0.2, maintKmDay: 0, minSpacingM: 150000, dwellMin: 35, catchM: 25000, unlockPax: 3000000, straight: true };
   MODES.bus.vlen = 1.7; MODES.coach.vlen = 2.4; MODES.plane.vlen = 3.4; MODES.tram.vlen = 2.2; MODES.lightrail.vlen = 2.6; MODES.metro.vlen = 2.8; MODES.rail.vlen = 3.2; MODES.intercity.vlen = 3.6; MODES.hsr.vlen = 3.9; MODES.ferry.vlen = 2.4;
   /* v68: vehicle types. A whole line uses one type. k scales the vehicle price and its daily cost; len scales the drawing.
      The type marked base matches the old numbers, so existing lines are unchanged until you switch. */
