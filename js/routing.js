@@ -112,11 +112,23 @@
       perLine.set(L.id, mine);
     });
 
-    var groups = new Map();
-    legs.forEach(function (g) {
-      var key = g.cls + ':' + Math.round(g.c / 2);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(g);
+    // v133: legs on practically the same line (closer across than one line width, like a bus whose stops are a few metres off the
+    // metro's) share one corridor: they are moved onto its middle and then laid side by side, instead of being drawn on top of each other
+    var groups = new Map(), byCls = {};
+    legs.forEach(function (g) { (byCls[g.cls] = byCls[g.cls] || []).push(g); });
+    var tol = Math.max(1, spacing * 0.9);
+    Object.keys(byCls).forEach(function (cls) {
+      var list = byCls[cls].sort(function (x, y) { return x.c - y.c; }), cur = null, n = 0;
+      list.forEach(function (g) {
+        if (!cur || g.c - cur.c0 > tol) { cur = { c0: g.c, legs: [] }; groups.set(cls + ':' + (n++), cur.legs); }
+        cur.legs.push(g);
+      });
+    });
+    groups.forEach(function (list) {   // the corridor's middle, for groups with more than one line
+      var ids = {}; list.forEach(function (g) { ids[g.grp] = 1; });
+      if (Object.keys(ids).length < 2) { list.forEach(function (g) { g.shift = 0; }); return; }
+      var cs = 0; list.forEach(function (g) { cs += g.c; }); var cm = cs / list.length;
+      list.forEach(function (g) { g.shift = cm - g.c; });
     });
 
     groups.forEach(function (list) {
@@ -141,7 +153,7 @@
           var sorted = Array.from(active).sort(function (x, y) { return x - y; });
           var rank = sorted.indexOf(g.grp);
           var off = sorted.length > 1 ? (rank - (sorted.length - 1) / 2) * spacing : 0;
-          subs.push({ a: a, b: b, off: off });
+          subs.push({ a: a, b: b, off: off + (g.shift || 0) });
         }
         // v131: a piece too short to be worth its own lane (two lines whose bends are a few metres apart, like a bus stop beside a metro
         // station) takes the lane of its longer neighbour, so the line doesn't zigzag for a moment at the bend
