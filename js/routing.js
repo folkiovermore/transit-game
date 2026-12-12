@@ -131,44 +131,38 @@
       list.forEach(function (g) { g.shift = cm - g.c; });
     });
 
+    // v134: fixed lanes. Along a shared stretch (legs that overlap, chained together) each line keeps one lane for the whole stretch,
+    // instead of moving back to the middle whenever another line joins or leaves: a line running straight stays straight (the metro
+    // past Picoas used to kink where the bus left it). Lines that never overlap may share a lane, so a stretch is no wider than needed.
     groups.forEach(function (list) {
       var ids = new Set(list.map(function (g) { return g.grp; }));   // a line and its branches count as one, so they are drawn on top of each other
       if (ids.size < 2) return;
-      var cuts = [];
-      list.forEach(function (g) { cuts.push(g.tp, g.tq); });
-      cuts.sort(function (a, b) { return a - b; });
-      var uniq = [];
-      cuts.forEach(function (t) { if (!uniq.length || t - uniq[uniq.length - 1] > 0.5) uniq.push(t); });
-      list.forEach(function (g) {
-        var lo = Math.min(g.tp, g.tq), hi = Math.max(g.tp, g.tq);
-        var subs = [];
-        for (var i = 0; i < uniq.length - 1; i++) {
-          var a = uniq[i], b = uniq[i + 1];
-          if (a < lo - 0.5 || b > hi + 0.5) continue;
-          var mid = (a + b) / 2;
-          var active = new Set();
-          list.forEach(function (o) {
-            if (mid >= Math.min(o.tp, o.tq) && mid <= Math.max(o.tp, o.tq)) active.add(o.grp);
-          });
-          var sorted = Array.from(active).sort(function (x, y) { return x - y; });
-          var rank = sorted.indexOf(g.grp);
-          var off = sorted.length > 1 ? (rank - (sorted.length - 1) / 2) * spacing : 0;
-          subs.push({ a: a, b: b, off: off + (g.shift || 0) });
-        }
-        // v131: a piece too short to be worth its own lane (two lines whose bends are a few metres apart, like a bus stop beside a metro
-        // station) takes the lane of its longer neighbour, so the line doesn't zigzag for a moment at the bend
-        var tiny = spacing * 3;
-        for (var pass = 0; pass < 2; pass++) for (var si = 0; si < subs.length; si++) {
-          var sb = subs[si]; if (Math.abs(sb.b - sb.a) >= tiny || subs.length < 2) continue;
-          var pv = subs[si - 1], nx = subs[si + 1];
-          var pick = !pv ? nx : !nx ? pv : (Math.abs(nx.b - nx.a) >= Math.abs(pv.b - pv.a) ? nx : pv);
-          if (pick && pick.off !== sb.off) sb.off = pick.off;
-        }
-        if (g.tq < g.tp) {
-          subs.reverse();
-          subs.forEach(function (s) { var t = s.a; s.a = s.b; s.b = t; });
-        }
-        g.subs = subs;
+      var par = list.map(function (g, i) { return i; });
+      function f(i) { while (par[i] !== i) { par[i] = par[par[i]]; i = par[i]; } return i; }
+      var lo = list.map(function (g) { return Math.min(g.tp, g.tq); }), hi = list.map(function (g) { return Math.max(g.tp, g.tq); });
+      for (var i = 0; i < list.length; i++) for (var j = i + 1; j < list.length; j++) {
+        var ov = Math.min(hi[i], hi[j]) - Math.max(lo[i], lo[j]);
+        if (list[i].grp === list[j].grp ? ov > -0.5 : ov > 0.5) par[f(i)] = f(j);   // a line's own legs that touch, or two lines that overlap
+      }
+      var clusters = {};
+      list.forEach(function (g, i) { (clusters[f(i)] = clusters[f(i)] || []).push(i); });
+      Object.keys(clusters).forEach(function (k) {
+        var mem = clusters[k], ext = {};
+        mem.forEach(function (i) { var e = ext[list[i].grp] || (ext[list[i].grp] = { lo: Infinity, hi: -Infinity, ivs: [] }); e.lo = Math.min(e.lo, lo[i]); e.hi = Math.max(e.hi, hi[i]); e.ivs.push([lo[i], hi[i]]); });
+        var grps = Object.keys(ext).map(Number).sort(function (x, y) { return x - y; });
+        if (grps.length < 2) return;   // only one line here: it stays on its own route
+        function overlaps(a, b) { return ext[a].ivs.some(function (u) { return ext[b].ivs.some(function (v) { return Math.min(u[1], v[1]) - Math.max(u[0], v[0]) > 0.5; }); }); }
+        var lane = {}, nLanes = 0;
+        grps.forEach(function (gid) {
+          var used = {}; grps.forEach(function (o) { if (lane[o] !== undefined && overlaps(gid, o)) used[lane[o]] = 1; });
+          var l = 0; while (used[l]) l++;
+          lane[gid] = l; nLanes = Math.max(nLanes, l + 1);
+        });
+        if (nLanes < 2) return;
+        mem.forEach(function (i) {
+          var g = list[i], off = (lane[g.grp] - (nLanes - 1) / 2) * spacing + (g.shift || 0);
+          g.subs = [{ a: g.tp, b: g.tq, off: off }];
+        });
       });
     });
 
