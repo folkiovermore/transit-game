@@ -1948,7 +1948,7 @@
     var sMap = S.stationMap(state), near = [];
     groups = r.type === 'airport' ? netGroups(state, true) : groups || netGroups(state);
     var cityGroups = reqCityGroups(state, r, groups);
-    working(state).forEach(function (L) { L.stations.forEach(function (id) { var s0 = sMap.get(id); if (s0 && distM(state, s0, r.spot) <= r.r && near.indexOf(s0) < 0) near.push(s0); }); });
+    working(state).forEach(function (L) { L.stations.forEach(function (id) { var s0 = sMap.get(id); if (s0 && (distM(state, s0, r.spot) <= r.r || (r.alt && distM(state, s0, r.alt) <= r.r)) && near.indexOf(s0) < 0) near.push(s0); }); });   // v137: or near the named place's own centre
     if (!near.length) return { done: false, text: r.type === 'airport' ? 'The airport stop is gone' : 'No stop near the marker yet' };
     var ok = near.some(function (s0) { return cityGroups[groups(s0.id)]; });
     if (r.type === 'airport') return ok ? { done: true, text: 'Joined to ' + r.town + ' on the ground' } : { done: false, text: 'Not joined to ' + r.town + ' on the ground yet' };
