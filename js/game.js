@@ -272,7 +272,7 @@
         return;
       }
       if (!g.spot) return;
-      var p = toScreen(g.spot), r = Math.max(10, (g.key === 'spot' ? (TGGoals.SPOT_M || 1000) : 400) / S.mScale(state, g.spot.y) * V.s), pulse = 1 + 0.08 * Math.sin(t * 3);
+      var p = toScreen(g.spot), r = Math.max(10, (g.key === 'spot' ? (TGGoals.SPOT_M || 1000) : (TGGoals.LM_M || 500)) / S.mScale(state, g.spot.y) * V.s), pulse = 1 + 0.08 * Math.sin(t * 3);
       ctx.strokeStyle = '#FFCB0D'; ctx.fillStyle = 'rgba(255,203,13,0.12)'; ctx.lineWidth = 2.5; ctx.setLineDash([8, 6]);
       ctx.beginPath(); ctx.arc(p.x, p.y, r * pulse, 0, 6.283); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
       ctx.fillStyle = '#FFCB0D'; ctx.beginPath(); ctx.arc(p.x, p.y, 5, 0, 6.283); ctx.fill();
@@ -1484,7 +1484,7 @@
     }).join('') + '</div>';
     var lms = []; (state.landmarks || []).forEach(function (l) {
       var d = TGOsm.LANDMARK[l.kind]; if (!d) return;
-      for (var i = 0; i < c.stops.length; i++) { var s0 = c.stops[i]; if (Math.hypot(l.x - s0.x, l.y - s0.y) * S.mScale(state, s0.y) <= 400) { lms.push(d.icon + ' ' + esc(l.name)); break; } }
+      for (var i = 0; i < c.stops.length; i++) { var s0 = c.stops[i]; if (Math.hypot(l.x - s0.x, l.y - s0.y) * S.mScale(state, s0.y) <= ((window.TGGoals && TGGoals.LM_M) || 500)) { lms.push(d.icon + ' ' + esc(l.name)); break; } }
     });
     if (lms.length) h += '<p class="muted small"><b>Landmarks served (' + lms.length + ')</b>: ' + lms.slice(0, 12).join(' · ') + (lms.length > 12 ? ' and ' + (lms.length - 12) + ' more' : '') + '</p>';
     h += reqHistHtml(myHist, 20, false);
@@ -1992,6 +1992,7 @@
     if (r.type === 'fresh') return pl + ' wants a network';
     return r.type === 'area' ? 'A stop for ' + pl : 'Connect ' + pl + ' to ' + esc(r.town);
   }
+  function rDist(r) { return r.r >= 1000 ? (r.r / 1000) + " km" : r.r + " m"; }   // v137: the circle size as written in the request
   function reqDesc(r) {
     var pl = esc(r.place || r.dbName || 'This place');
     if (r.type === 'link') return 'Join ' + esc(r.town) + ' to ' + pl + ' (' + num(r.pop) + ' people, ' + num(r.km) + ' km away). ' + (r.ground ? '<b>Ground only</b>: trains, coaches, buses or ferries, no flights.' : '<b>Any way</b>, flights included.') +
@@ -2002,10 +2003,10 @@
     if (r.type === 'twin') return esc(r.town) + ' and ' + pl + ' (' + flagOf(r.ccB) + ', ' + num(r.km) + ' km away) want to be twin towns. Join them ' + (r.ground ? '<b>on the ground</b> (trains, coaches, buses, ferries; no flights)' : '<b>any way</b>, flights included') + '; changes fine. Any of your stops in ' + pl + ' joined to ' + esc(r.town) + '\'s network counts. Both towns\' moods +15.';
     if (r.type === 'poi') return pl + ', ' + esc(r.town) + '\'s ' + ((window.TGGoals && TGGoals.POI_KINDS[r.lmKind]) || 'landmark') + ' ' + r.km + ' km from its nearest stop, has no stop. Put a stop within 500 m of it, joined to ' + esc(r.town) + '\'s network.';
     if (r.type === 'airport') return pl + (r.code ? ' (' + esc(r.code) + ')' : '') + ', ' + r.km + ' km from ' + esc(r.town) + ', has flights but no way to get there on the ground. Join it to ' + esc(r.town) + '\'s network with trains, buses, trams or coaches (changes fine, flights don\'t count).';
-    if (r.type === 'border') return pl + ' (' + flagOf(r.ccB) + ' ' + num(r.pop) + ' people, ' + r.km + ' km away over the border) wants a link to ' + esc(r.town) + '. Put a stop within 1 km of the marker, joined to ' + esc(r.town) + '\'s network.';
+    if (r.type === 'border') return pl + ' (' + flagOf(r.ccB) + ' ' + num(r.pop) + ' people, ' + r.km + ' km away over the border) wants a link to ' + esc(r.town) + '. Put a stop within ' + rDist(r) + ' of the marker, joined to ' + esc(r.town) + '\'s network.';
     if (r.type === 'fresh') return pl + ' (' + num(r.pop) + ' people, ' + r.km + ' km from your nearest stop) has none of your lines yet. Open lines with at least ' + r.need + ' stops within ' + Math.round(r.r / 1000) + ' km of the centre. It doesn\'t need to join anything else.';
-    return r.type === 'area' ? pl + ', ' + r.km + ' km from ' + esc(r.town) + '\'s nearest stop, has no stop: ' + num(r.pop) + ' people live and ' + num(r.jobs) + ' work there. Put a stop within 500 m of the marker, joined to ' + esc(r.town) + '\'s network.'
-      : pl + ' (' + num(r.pop) + ' people, ' + r.km + ' km out) wants a link into ' + esc(r.town) + '. Put a stop within 1 km of the marker, on a line joined to ' + esc(r.town) + '\'s network (a shared stop or a short walk counts).';
+    return r.type === 'area' ? pl + ', ' + r.km + ' km from ' + esc(r.town) + '\'s nearest stop, has no stop: ' + num(r.pop) + ' people live and ' + num(r.jobs) + ' work there. Put a stop within ' + rDist(r) + ' of the marker, joined to ' + esc(r.town) + '\'s network.'
+      : pl + ' (' + num(r.pop) + ' people, ' + r.km + ' km out) wants a link into ' + esc(r.town) + '. Put a stop within ' + rDist(r) + ' of the marker, on a line joined to ' + esc(r.town) + '\'s network (a shared stop or a short walk counts).';
   }
   function requestsHtml(T) {
     if (!T.ensureReq) return '';
