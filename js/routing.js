@@ -131,44 +131,38 @@
       list.forEach(function (g) { g.shift = cm - g.c; });
     });
 
+    // v134: fixed lanes. Along a shared stretch (legs that overlap, chained together) each line keeps one lane for the whole stretch,
+    // instead of moving back to the middle whenever another line joins or leaves: a line running straight stays straight (the metro
+    // past Picoas used to kink where the bus left it). Lines that never overlap may share a lane, so a stretch is no wider than needed.
     groups.forEach(function (list) {
       var ids = new Set(list.map(function (g) { return g.grp; }));   // a line and its branches count as one, so they are drawn on top of each other
       if (ids.size < 2) return;
-      var cuts = [];
-      list.forEach(function (g) { cuts.push(g.tp, g.tq); });
-      cuts.sort(function (a, b) { return a - b; });
-      var uniq = [];
-      cuts.forEach(function (t) { if (!uniq.length || t - uniq[uniq.length - 1] > 0.5) uniq.push(t); });
-      list.forEach(function (g) {
-        var lo = Math.min(g.tp, g.tq), hi = Math.max(g.tp, g.tq);
-        var subs = [];
-        for (var i = 0; i < uniq.length - 1; i++) {
-          var a = uniq[i], b = uniq[i + 1];
-          if (a < lo - 0.5 || b > hi + 0.5) continue;
-          var mid = (a + b) / 2;
-          var active = new Set();
-          list.forEach(function (o) {
-            if (mid >= Math.min(o.tp, o.tq) && mid <= Math.max(o.tp, o.tq)) active.add(o.grp);
-          });
-          var sorted = Array.from(active).sort(function (x, y) { return x - y; });
-          var rank = sorted.indexOf(g.grp);
-          var off = sorted.length > 1 ? (rank - (sorted.length - 1) / 2) * spacing : 0;
-          subs.push({ a: a, b: b, off: off + (g.shift || 0) });
-        }
-        // v131: a piece too short to be worth its own lane (two lines whose bends are a few metres apart, like a bus stop beside a metro
-        // station) takes the lane of its longer neighbour, so the line doesn't zigzag for a moment at the bend
-        var tiny = spacing * 3;
-        for (var pass = 0; pass < 2; pass++) for (var si = 0; si < subs.length; si++) {
-          var sb = subs[si]; if (Math.abs(sb.b - sb.a) >= tiny || subs.length < 2) continue;
-          var pv = subs[si - 1], nx = subs[si + 1];
-          var pick = !pv ? nx : !nx ? pv : (Math.abs(nx.b - nx.a) >= Math.abs(pv.b - pv.a) ? nx : pv);
-          if (pick && pick.off !== sb.off) sb.off = pick.off;
-        }
-        if (g.tq < g.tp) {
-          subs.reverse();
-          subs.forEach(function (s) { var t = s.a; s.a = s.b; s.b = t; });
-        }
-        g.subs = subs;
+      var par = list.map(function (g, i) { return i; });
+      function f(i) { while (par[i] !== i) { par[i] = par[par[i]]; i = par[i]; } return i; }
+      var lo = list.map(function (g) { return Math.min(g.tp, g.tq); }), hi = list.map(function (g) { return Math.max(g.tp, g.tq); });
+      for (var i = 0; i < list.length; i++) for (var j = i + 1; j < list.length; j++) {
+        var ov = Math.min(hi[i], hi[j]) - Math.max(lo[i], lo[j]);
+        if (list[i].grp === list[j].grp ? ov > -0.5 : ov > 0.5) par[f(i)] = f(j);   // a line's own legs that touch, or two lines that overlap
+      }
+      var clusters = {};
+      list.forEach(function (g, i) { (clusters[f(i)] = clusters[f(i)] || []).push(i); });
+      Object.keys(clusters).forEach(function (k) {
+        var mem = clusters[k], ext = {};
+        mem.forEach(function (i) { var e = ext[list[i].grp] || (ext[list[i].grp] = { lo: Infinity, hi: -Infinity, ivs: [] }); e.lo = Math.min(e.lo, lo[i]); e.hi = Math.max(e.hi, hi[i]); e.ivs.push([lo[i], hi[i]]); });
+        var grps = Object.keys(ext).map(Number).sort(function (x, y) { return x - y; });
+        if (grps.length < 2) return;   // only one line here: it stays on its own route
+        function overlaps(a, b) { return ext[a].ivs.some(function (u) { return ext[b].ivs.some(function (v) { return Math.min(u[1], v[1]) - Math.max(u[0], v[0]) > 0.5; }); }); }
+        var lane = {}, nLanes = 0;
+        grps.forEach(function (gid) {
+          var used = {}; grps.forEach(function (o) { if (lane[o] !== undefined && overlaps(gid, o)) used[lane[o]] = 1; });
+          var l = 0; while (used[l]) l++;
+          lane[gid] = l; nLanes = Math.max(nLanes, l + 1);
+        });
+        if (nLanes < 2) return;
+        mem.forEach(function (i) {
+          var g = list[i], off = (lane[g.grp] - (nLanes - 1) / 2) * spacing + (g.shift || 0);
+          g.subs = [{ a: g.tp, b: g.tq, off: off }];
+        });
       });
     });
 
@@ -187,7 +181,7 @@
       smoothJoins(segs, spacing);
       var pts = [];
       segs.forEach(function (sg) { pts.push(sg.a, sg.b); });
-      result.set(L.id, pts.length ? dedupe(pts) : L.base.slice());
+      result.set(L.id, pts.length ? octilinear(dedupe(pts)) : L.base.slice());
     });
     return result;
   }
@@ -218,7 +212,8 @@
         if (Math.abs(cross) < 1e-3) {
           if (ux * vx + uy * vy <= 0) continue;   // a U-turn: leave it
           var side = Math.abs((Q.a.x - P.b.x) * uy - (Q.a.y - P.b.y) * ux);   // how far apart the two runs are, across
-          var back = Math.min(Math.max(side * 2.5, lt), spacing * 3, lp * 0.45, lq * 0.45);   // gentle, but never a long slanted stretch
+          var along = (Q.a.x - P.b.x) * ux + (Q.a.y - P.b.y) * uy;
+          var back = Math.min(Math.max(side - along, 0), lp * 0.45, lq * 0.45);   // v135: the lane change is at 45 degrees, like on a metro map
           P.b = { x: P.b.x - ux * back / 2, y: P.b.y - uy * back / 2 };
           Q.a = { x: Q.a.x + vx * back / 2, y: Q.a.y + vy * back / 2 };
           segs.splice(i, 1, { a: { x: P.b.x, y: P.b.y }, b: { x: Q.a.x, y: Q.a.y } }); changed = true;
@@ -255,14 +250,48 @@
         var X = { x: A.a.x + dax * t, y: A.a.y + day * t };
         var ta = ((X.x - A.a.x) * ux + (X.y - A.a.y) * uy), tb = ((B.b.x - X.x) * vx + (B.b.y - X.y) * vy);
         if (ta > 0.01 && tb > 0.01 && Math.hypot(X.x - A.b.x, X.y - A.b.y) <= maxMove && Math.hypot(X.x - B.a.x, X.y - B.a.y) <= maxMove) { A.b = X; B.a = { x: X.x, y: X.y }; }
-      } else if (ux * vx + uy * vy > 0) {   // the same direction, shifted sideways: a gentle lane change (about 1 across in 4 along), not a notch
-        var back = Math.min(gap * 2.5, spacing * 3, la * 0.45, lb * 0.45);
+      } else if (ux * vx + uy * vy > 0) {   // the same direction, shifted sideways: a lane change at 45 degrees (v135), not a notch
+        var side = Math.abs((B.a.x - A.b.x) * uy - (B.a.y - A.b.y) * ux), along = (B.a.x - A.b.x) * ux + (B.a.y - A.b.y) * uy;
+        var back = Math.min(Math.max(side - along, 0), la * 0.45, lb * 0.45);
         if (back > 0.01) {
           A.b = { x: A.b.x - ux * back / 2, y: A.b.y - uy * back / 2 };
           B.a = { x: B.a.x + vx * back / 2, y: B.a.y + vy * back / 2 };
         }
       }
     }
+  }
+
+  /* v135: every piece of a drawn line runs at 0, 45 or 90 degrees, like a metro map. A piece left at any other angle (a lane change
+     with no room, or two shifted pieces that could not meet cleanly) becomes one straight and one 45 degree piece, bent the way
+     that turns least from the piece before it. */
+  function octilinear(pts) {
+    if (pts.length < 2) return pts;
+    var out = [pts[0]], prevDir = null;
+    for (var i = 1; i < pts.length; i++) {
+      var a = out[out.length - 1], b = pts[i], dx = b.x - a.x, dy = b.y - a.y, l = Math.hypot(dx, dy);
+      if (l < 1e-6) continue;
+      var ang = Math.atan2(dy, dx) * 180 / Math.PI, r = ((ang % 45) + 45) % 45;
+      if (Math.min(r, 45 - r) > 0.25) {
+        var seg = routeSegment(a, b, prevDir, false, false);
+        for (var k = 1; k < seg.length - 1; k++) out.push(seg[k]);
+      }
+      out.push(b);
+      prevDir = unit(out[out.length - 2], b);
+    }
+    return mergeStraight(dedupe(out));
+  }
+  function mergeStraight(pts) {
+    var out = [pts[0]];
+    for (var i = 1; i < pts.length; i++) {
+      var n = out.length;
+      if (n >= 2) {
+        var a = out[n - 2], b = out[n - 1], c = pts[i];
+        var ux = b.x - a.x, uy = b.y - a.y, vx = c.x - b.x, vy = c.y - b.y;
+        if (Math.abs(ux * vy - uy * vx) < 1e-4 * Math.hypot(ux, uy) * Math.hypot(vx, vy) && ux * vx + uy * vy > 0) { out[n - 1] = c; continue; }
+      }
+      out.push(pts[i]);
+    }
+    return out;
   }
 
   /* Point at distance d along a polyline, plus its heading. */
