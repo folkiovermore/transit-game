@@ -2464,6 +2464,7 @@
   var lastSnap = 0, saveFailed = false;
   function save() {
     if (!state) return Promise.resolve();
+    lastSaveAt = Date.now(); if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     var raw;
     try {
       var c = map.getCenter();
@@ -2522,9 +2523,14 @@
   }
   // v114: the end-of-day save at most once every 30 s: at 8x speed a day ends every few seconds, and writing a big save (11 MB) briefly
   // freezes the map. Changes you make and leaving or hiding the game still save at once.
-  var lastDaySave = 0;
-  function daySave() { var now = Date.now(); if (now - lastDaySave < 30000) return; lastDaySave = now; save(); }
-  function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(save, 600); }
+  // v128: autosave at most once every 3 minutes (writing a big save, 12 MB on day 1600, briefly freezes the map, worst on phones).
+  // Every change marks the game as needing a save; leaving or hiding the game, and loading a backup, still save at once.
+  var AUTOSAVE_MS = 180000, lastSaveAt = 0;
+  function daySave() { scheduleSave(); }
+  function scheduleSave() {
+    if (saveTimer) return;   // a save is already coming
+    saveTimer = setTimeout(function () { saveTimer = null; save(); }, Math.max(600, lastSaveAt + AUTOSAVE_MS - Date.now()));
+  }
 
   /* ---------- new game and start screen ---------- */
   function beginGame(st, view) {
