@@ -112,11 +112,23 @@
       perLine.set(L.id, mine);
     });
 
-    var groups = new Map();
-    legs.forEach(function (g) {
-      var key = g.cls + ':' + Math.round(g.c / 2);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(g);
+    // v133: legs on practically the same line (closer across than one line width, like a bus whose stops are a few metres off the
+    // metro's) share one corridor: they are moved onto its middle and then laid side by side, instead of being drawn on top of each other
+    var groups = new Map(), byCls = {};
+    legs.forEach(function (g) { (byCls[g.cls] = byCls[g.cls] || []).push(g); });
+    var tol = Math.max(1, spacing * 0.9);
+    Object.keys(byCls).forEach(function (cls) {
+      var list = byCls[cls].sort(function (x, y) { return x.c - y.c; }), cur = null, n = 0;
+      list.forEach(function (g) {
+        if (!cur || g.c - cur.c0 > tol) { cur = { c0: g.c, legs: [] }; groups.set(cls + ':' + (n++), cur.legs); }
+        cur.legs.push(g);
+      });
+    });
+    groups.forEach(function (list) {   // the corridor's middle, for groups with more than one line
+      var ids = {}; list.forEach(function (g) { ids[g.grp] = 1; });
+      if (Object.keys(ids).length < 2) { list.forEach(function (g) { g.shift = 0; }); return; }
+      var cs = 0; list.forEach(function (g) { cs += g.c; }); var cm = cs / list.length;
+      list.forEach(function (g) { g.shift = cm - g.c; });
     });
 
     groups.forEach(function (list) {
@@ -141,7 +153,16 @@
           var sorted = Array.from(active).sort(function (x, y) { return x - y; });
           var rank = sorted.indexOf(g.grp);
           var off = sorted.length > 1 ? (rank - (sorted.length - 1) / 2) * spacing : 0;
-          subs.push({ a: a, b: b, off: off });
+          subs.push({ a: a, b: b, off: off + (g.shift || 0) });
+        }
+        // v131: a piece too short to be worth its own lane (two lines whose bends are a few metres apart, like a bus stop beside a metro
+        // station) takes the lane of its longer neighbour, so the line doesn't zigzag for a moment at the bend
+        var tiny = spacing * 3;
+        for (var pass = 0; pass < 2; pass++) for (var si = 0; si < subs.length; si++) {
+          var sb = subs[si]; if (Math.abs(sb.b - sb.a) >= tiny || subs.length < 2) continue;
+          var pv = subs[si - 1], nx = subs[si + 1];
+          var pick = !pv ? nx : !nx ? pv : (Math.abs(nx.b - nx.a) >= Math.abs(pv.b - pv.a) ? nx : pv);
+          if (pick && pick.off !== sb.off) sb.off = pick.off;
         }
         if (g.tq < g.tp) {
           subs.reverse();
@@ -176,6 +197,51 @@
      stretch the line slides across gently, like a lane change. A join is only changed when the result stays close (within a few line widths). */
   function smoothJoins(segs, spacing) {
     var maxMove = Math.max(1, spacing) * 4;
+    smoothJoinsGaps(segs, spacing, maxMove);
+    dropTinyPieces(segs, spacing, maxMove);
+  }
+  /* v132: a piece shorter than about two line widths between two longer ones (stops a few metres off the street's line make these):
+     between two parallel runs it becomes a gentle lane change, at a corner the two runs meet in one clean corner. On the day-1600 save
+     this took the sharp jags left at zoom 14-18 from 37/24/18/6/4 (v130) to 8/7/4/0/0. */
+  function dropTinyPieces(segs, spacing, maxMove) {
+    var tiny = spacing * 2, changed = true, guard = 0;
+    while (changed && guard++ < 4) {
+      changed = false;
+      for (var i = 1; i < segs.length - 1; i++) {
+        var T = segs[i], lt = Math.hypot(T.b.x - T.a.x, T.b.y - T.a.y);
+        if (lt >= tiny) continue;
+        var P = segs[i - 1], Q = segs[i + 1];
+        if (Math.hypot(P.b.x - T.a.x, P.b.y - T.a.y) > 0.01 || Math.hypot(T.b.x - Q.a.x, T.b.y - Q.a.y) > 0.01) continue;   // only joined pieces
+        var px = P.b.x - P.a.x, py = P.b.y - P.a.y, lp = Math.hypot(px, py), qx = Q.b.x - Q.a.x, qy = Q.b.y - Q.a.y, lq = Math.hypot(qx, qy);
+        if (lp < tiny || lq < tiny) continue;
+        var ux = px / lp, uy = py / lp, vx = qx / lq, vy = qy / lq, cross = ux * vy - uy * vx;
+        if (Math.abs(cross) < 1e-3) {
+          if (ux * vx + uy * vy <= 0) continue;   // a U-turn: leave it
+          var side = Math.abs((Q.a.x - P.b.x) * uy - (Q.a.y - P.b.y) * ux);   // how far apart the two runs are, across
+          var back = Math.min(Math.max(side * 2.5, lt), spacing * 3, lp * 0.45, lq * 0.45);   // gentle, but never a long slanted stretch
+          P.b = { x: P.b.x - ux * back / 2, y: P.b.y - uy * back / 2 };
+          Q.a = { x: Q.a.x + vx * back / 2, y: Q.a.y + vy * back / 2 };
+          segs.splice(i, 1, { a: { x: P.b.x, y: P.b.y }, b: { x: Q.a.x, y: Q.a.y } }); changed = true;
+        } else {
+          var t = ((Q.a.x - P.a.x) * vy - (Q.a.y - P.a.y) * vx) / (px * vy - py * vx);
+          var X = { x: P.a.x + px * t, y: P.a.y + py * t };
+          var ta = (X.x - P.a.x) * ux + (X.y - P.a.y) * uy, tb = (Q.b.x - X.x) * vx + (Q.b.y - X.y) * vy;
+          if (ta > 0.01 && tb > 0.01 && Math.hypot(X.x - T.a.x, X.y - T.a.y) <= maxMove && Math.hypot(X.x - T.b.x, X.y - T.b.y) <= maxMove) {
+            P.b = X; Q.a = { x: X.x, y: X.y }; segs.splice(i, 1); i--; changed = true;
+          }
+        }
+      }
+    }
+  }
+  function smoothJoinsGaps(segs, spacing, maxMove) {
+    // v131: pieces that already continue each other in a straight line become one, so a bend is joined to the whole straight run
+    for (var m = segs.length - 1; m > 0; m--) {
+      var P = segs[m - 1], Q = segs[m];
+      if (Math.hypot(Q.a.x - P.b.x, Q.a.y - P.b.y) > 0.01) continue;
+      var px = P.b.x - P.a.x, py = P.b.y - P.a.y, qx = Q.b.x - Q.a.x, qy = Q.b.y - Q.a.y, lp = Math.hypot(px, py), lq = Math.hypot(qx, qy);
+      if (lp < 1e-6 || lq < 1e-6) continue;
+      if (Math.abs(px * qy - py * qx) / (lp * lq) < 1e-4 && px * qx + py * qy > 0) { P.b = Q.b; segs.splice(m, 1); }
+    }
     for (var i = 0; i < segs.length - 1; i++) {
       var A = segs[i], B = segs[i + 1];
       var gap = Math.hypot(B.a.x - A.b.x, B.a.y - A.b.y);
@@ -190,7 +256,7 @@
         var ta = ((X.x - A.a.x) * ux + (X.y - A.a.y) * uy), tb = ((B.b.x - X.x) * vx + (B.b.y - X.y) * vy);
         if (ta > 0.01 && tb > 0.01 && Math.hypot(X.x - A.b.x, X.y - A.b.y) <= maxMove && Math.hypot(X.x - B.a.x, X.y - B.a.y) <= maxMove) { A.b = X; B.a = { x: X.x, y: X.y }; }
       } else if (ux * vx + uy * vy > 0) {   // the same direction, shifted sideways: a gentle lane change (about 1 across in 4 along), not a notch
-        var back = Math.min(gap * 4, la * 0.45, lb * 0.45);
+        var back = Math.min(gap * 2.5, spacing * 3, la * 0.45, lb * 0.45);
         if (back > 0.01) {
           A.b = { x: A.b.x - ux * back / 2, y: A.b.y - uy * back / 2 };
           B.a = { x: B.a.x + vx * back / 2, y: B.a.y + vy * back / 2 };
