@@ -143,6 +143,15 @@
           var off = sorted.length > 1 ? (rank - (sorted.length - 1) / 2) * spacing : 0;
           subs.push({ a: a, b: b, off: off });
         }
+        // v131: a piece too short to be worth its own lane (two lines whose bends are a few metres apart, like a bus stop beside a metro
+        // station) takes the lane of its longer neighbour, so the line doesn't zigzag for a moment at the bend
+        var tiny = spacing * 3;
+        for (var pass = 0; pass < 2; pass++) for (var si = 0; si < subs.length; si++) {
+          var sb = subs[si]; if (Math.abs(sb.b - sb.a) >= tiny || subs.length < 2) continue;
+          var pv = subs[si - 1], nx = subs[si + 1];
+          var pick = !pv ? nx : !nx ? pv : (Math.abs(nx.b - nx.a) >= Math.abs(pv.b - pv.a) ? nx : pv);
+          if (pick && pick.off !== sb.off) sb.off = pick.off;
+        }
         if (g.tq < g.tp) {
           subs.reverse();
           subs.forEach(function (s) { var t = s.a; s.a = s.b; s.b = t; });
@@ -176,6 +185,14 @@
      stretch the line slides across gently, like a lane change. A join is only changed when the result stays close (within a few line widths). */
   function smoothJoins(segs, spacing) {
     var maxMove = Math.max(1, spacing) * 4;
+    // v131: pieces that already continue each other in a straight line become one, so a bend is joined to the whole straight run
+    for (var m = segs.length - 1; m > 0; m--) {
+      var P = segs[m - 1], Q = segs[m];
+      if (Math.hypot(Q.a.x - P.b.x, Q.a.y - P.b.y) > 0.01) continue;
+      var px = P.b.x - P.a.x, py = P.b.y - P.a.y, qx = Q.b.x - Q.a.x, qy = Q.b.y - Q.a.y, lp = Math.hypot(px, py), lq = Math.hypot(qx, qy);
+      if (lp < 1e-6 || lq < 1e-6) continue;
+      if (Math.abs(px * qy - py * qx) / (lp * lq) < 1e-4 && px * qx + py * qy > 0) { P.b = Q.b; segs.splice(m, 1); }
+    }
     for (var i = 0; i < segs.length - 1; i++) {
       var A = segs[i], B = segs[i + 1];
       var gap = Math.hypot(B.a.x - A.b.x, B.a.y - A.b.y);
