@@ -37,6 +37,8 @@
     var p = Math.pow(10, Math.floor(Math.log10(v)) - 2);
     return Math.ceil(v / p) * p;
   }
+  var LM_M = 500;                                    // v137: a landmark counts with a stop within 500 m (was 400 m)
+  var TOWN_M = 2500, AREA_M = 800;                    // v137: town and border-town requests 2.5 km (was 1 km), neighbourhoods 800 m (was 500 m)
   var SPOT_M = 1000;                                  // v103: "Serve the marked busy area" counts a stop within 1 km (was 400 m)
   var LONG_GOALS = { corridor: 1, capitals: 1, capitalsair: 1, roundworld: 1, busyair: 1, islandair: 1 };   // 180 days before they are retired
   var RETIRE_DAYS = 90;
@@ -96,13 +98,13 @@
       }
     };
   }
-  /* v75: events at real landmarks you serve (a stop on a working line within 400 m). */
+  /* v75: events at real landmarks you serve (a stop on a working line within LM_M, 500 m since v137). */
   function lmNear(state, kinds) {
-    var sMap = S.stationMap(state), grid = {}, out = [], CELL = 400, seen = {};
+    var sMap = S.stationMap(state), grid = {}, out = [], CELL = LM_M, seen = {};
     working(state).forEach(function (L) { L.stations.forEach(function (id) {
       if (seen[id]) return; seen[id] = 1;
       var q = sMap.get(id); if (!q) return;
-      var c = 400 / S.mScale(state, q.y), k = Math.floor(q.x / c) + ',' + Math.floor(q.y / c);
+      var c = LM_M / S.mScale(state, q.y), k = Math.floor(q.x / c) + ',' + Math.floor(q.y / c);
       (grid[k] || (grid[k] = [])).push(q);
     }); });
     (state.landmarks || []).forEach(function (l) {
@@ -110,7 +112,7 @@
       var c = CELL / S.mScale(state, l.y), cx = Math.floor(l.x / c), cy = Math.floor(l.y / c);
       for (var gx = cx - 1; gx <= cx + 1; gx++) for (var gy = cy - 1; gy <= cy + 1; gy++) {
         var list = grid[gx + ',' + gy]; if (!list) continue;
-        for (var i = 0; i < list.length; i++) if (distM(state, list[i], l) <= 400) { out.push(l); return; }
+        for (var i = 0; i < list.length; i++) if (distM(state, list[i], l) <= LM_M) { out.push(l); return; }
       }
     });
     return out;
@@ -286,7 +288,7 @@
    ['Africa', 'AO BF BI BJ BW CD CF CG CI CM CV DJ DZ EG ER ET GA GH GM GN GQ GW KE KM LR LS LY MA MG ML MR MU MW MZ NA NE NG RW SC SD SL SN SO SS ST SZ TD TG TN TZ UG ZA ZM ZW'],
    ['Oceania', 'AU FJ NZ PG SB VU WS TO']].forEach(function (c) { c[1].split(' ').forEach(function (k) { CONTINENT[k] = c[0]; }); });
   var LM_W = { stadium: 400, themepark: 300, zoo: 200, mall: 250, attraction: 120, museum: 100 }, LM_ICON = { stadium: '🏟', themepark: '🎢', zoo: '🦁', mall: '🛍', attraction: '⭐', museum: '🏛' };
-  function lmServed(state) {   // landmarks with a stop on a working line within 400 m (v83: grid lookup, thousands of landmarks)
+  function lmServed(state) {   // landmarks with a stop on a working line within LM_M, 500 m since v137 (v83: grid lookup, thousands of landmarks)
     return lmNear(state, Object.keys(LM_W));
   }
   function pickUsed(state, m, filter) {
@@ -597,7 +599,7 @@
     landmarks: function (state, m, base) {
       if (!(state.landmarks || []).length) return null;
       var N = m.lmServed + Math.max(3, Math.round(m.lmServed * 0.15));
-      return { kind: 'build', title: 'Serve ' + N + ' landmarks', desc: 'Stadiums, sights, museums, zoos, theme parks and shopping centres with a stop within 400 m. ' + m.lmServed + ' now.', target: N, reward: round5k(base * 1.3) };
+      return { kind: 'build', title: 'Serve ' + N + ' landmarks', desc: 'Stadiums, sights, museums, zoos, theme parks and shopping centres with a stop within 500 m. ' + m.lmServed + ' now.', target: N, reward: round5k(base * 1.3) };
     },
     lean: function (state, m, base) {
       if (m.lines < 4) return null;
@@ -613,7 +615,7 @@
       if (!c.length) return null;
       c.sort(function (a, b) { return LM_W[b.kind] - LM_W[a.kind]; });
       var l = c[Math.floor(rnd(state) * Math.min(12, c.length)) % Math.min(12, c.length)];
-      return { kind: 'build', title: 'Serve ' + l.name, desc: LM_ICON[l.kind] + ' Put a stop on a working line within 400 m of this ' + ({ stadium: 'stadium', themepark: 'theme park', zoo: 'zoo', mall: 'shopping centre', attraction: 'famous sight', museum: 'museum' })[l.kind] + '. Tap Show on map.', spot: { x: l.x, y: l.y }, target: 1, reward: round5k(base * 1.4) };
+      return { kind: 'build', title: 'Serve ' + l.name, desc: LM_ICON[l.kind] + ' Put a stop on a working line within 500 m of this ' + ({ stadium: 'stadium', themepark: 'theme park', zoo: 'zoo', mall: 'shopping centre', attraction: 'famous sight', museum: 'museum' })[l.kind] + '. Tap Show on map.', spot: { x: l.x, y: l.y }, target: 1, reward: round5k(base * 1.4) };
     },
     // ---- v66: more goals for big networks ----
     loop: function (state, m, base) {
@@ -794,7 +796,7 @@
       case 'landmark':
       case 'spot': {
         var sMap = S.stationMap(state), hit = false;
-        var reachM = g.key === 'spot' ? SPOT_M : 400;   // v103: busy areas 1 km (was 400 m), landmarks stay 400 m
+        var reachM = g.key === 'spot' ? SPOT_M : LM_M;   // v103: busy areas 1 km (was 400 m), landmarks 500 m since v137
         working(state).forEach(function (L) { L.stations.forEach(function (id) { var s = sMap.get(id); if (s && distM(state, s, g.spot) <= reachM) hit = true; }); });
         f = hit ? 1 : 0; text = hit ? 'Served' : 'No stop near the marker yet'; break;
       }
@@ -1017,7 +1019,8 @@
     var keep = [];
     G.active.forEach(function (g) {
       if (!MAKERS[g.key]) return;
-      if (g.key === 'spot' && g.desc) g.desc = g.desc.replace('within 400 m', 'within 1 km');   // v103: busy areas made before 1 km   // a goal type that no longer exists (for example the old "no crowding"): dropped without penalty
+      if (g.key === 'spot' && g.desc) g.desc = g.desc.replace('within 400 m', 'within 1 km');
+      if ((g.key === 'landmark' || g.key === 'landmarks') && g.desc) g.desc = g.desc.replace('within 400 m', 'within 500 m');   // v137   // v103: busy areas made before 1 km   // a goal type that no longer exists (for example the old "no crowding"): dropped without penalty
       var p = progress(state, g, m);
       if (p.done) {
         state.balance += g.reward;
@@ -1074,7 +1077,7 @@
   oneAch('net', 'black', '✅', 'All in the black', 'Every line makes money, with 20 lines or more', function (state, m) { return m.lines >= 20 && m.profitable === m.lines; });
   oneAch('net', 'stops40', '🛑', 'Stopping service', 'One line with 40 stops', function (state, m) { return m.maxStops >= 40; });
   oneAch('net', 'airhub', '🛫', 'Hub airport', 'One airport with 5 routes', function (state, m) { return m.airHub >= 5; });
-  oneAch('net', 'matchday', '🏟', 'Matchday', 'A stop within 400 m of a stadium', function (state) { return lmServed(state).some(function (l) { return l.kind === 'stadium'; }); });
+  oneAch('net', 'matchday', '🏟', 'Matchday', 'A stop within 500 m of a stadium', function (state) { return lmServed(state).some(function (l) { return l.kind === 'stadium'; }); });
   oneAch('net', 'tourist10', '📸', 'Tourist trail', 'Stops near 10 landmarks', function (state) { return lmServed(state).length >= 10; });
   oneAch('net', 'tourist50', '🗽', 'Grand tour', 'Stops near 50 landmarks', function (state) { return lmServed(state).length >= 50; });
   oneAch('fleet', 'full', '🚌', 'Full fleet', 'A line with 150 vehicles', function (state) { return achLine(state, function (L) { return L.vehicles >= 150; }); });
@@ -1138,6 +1141,10 @@
   function ensureReq(state) {
     if (!state.req) state.req = { active: [], next: state.day + 3, mood: {}, done: 0, missed: 0, nid: 1 };
     var R = state.req;
+    (R.active || []).forEach(function (r) {   // v137: open requests get the bigger circles too
+      if ((r.type === 'town' || r.type === 'border') && r.r === 1000) r.r = TOWN_M;
+      else if (r.type === 'area' && r.r === 500) r.r = AREA_M;
+    });
     // v97: the first request ever (Radzyń Podlaski to Międzyrzec Podlaski) was connected before the history list existed: put it in once
     if (!R.bf) {
       R.bf = 1;
@@ -1420,7 +1427,7 @@
   function sameName(a, b) { return normName(a) === normName(b); }
   function placeRequest(state, C, type, all, cities) {   // a real town (or a named district for 'area') near the asking town
     if (!PLACES) return null;
-    var lo = type === 'area' ? 1500 : 6000, hi = type === 'area' ? 8000 : 35000, freeM = type === 'area' ? 800 : 2000, cand = [];
+    var lo = type === 'area' ? 1500 : 6000, hi = type === 'area' ? 8000 : 35000, freeM = type === 'area' ? AREA_M : TOWN_M, cand = [];
     var ms = S.mScale(state, C.stops[0].y), pad = hi / ms, x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     C.stops.forEach(function (s0) { x0 = Math.min(x0, s0.x); x1 = Math.max(x1, s0.x); y0 = Math.min(y0, s0.y); y1 = Math.max(y1, s0.y); });
     PLACES.forEach(function (P) {
@@ -1502,12 +1509,12 @@
       var tp = a2 ? (type === 'area' ? 'town' : 'area') : type, rp = placeRequest(state, C, tp, allOn, cities);
       if (rp) {
         var R0 = ensureReq(state), b0 = rewardBase(state);
-        return { id: R0.nid++, type: tp, city: C.key, town: C.town, cc: C.cc, spot: rp.spot, r: tp === 'area' ? 500 : 1000, pop: rp.pop, jobs: 0, km: rp.km, dbName: rp.dbName, real: 1,
+        return { id: R0.nid++, type: tp, city: C.key, town: C.town, cc: C.cc, spot: rp.spot, r: tp === 'area' ? AREA_M : TOWN_M, pop: rp.pop, jobs: 0, km: rp.km, dbName: rp.dbName, real: 1,
           start: state.day, deadline: state.day + (tp === 'area' ? 40 : 60), reward: round5k(b0 * (tp === 'area' ? 1.5 : 2.2)) };
       }
     }
     for (var attempt = 0; attempt < 2; attempt++, type = type === 'area' ? 'town' : 'area') {
-      var lo = type === 'area' ? 1500 : 6000, hi = type === 'area' ? 8000 : 35000, cellM = type === 'area' ? 700 : 2000, freeM = type === 'area' ? 800 : 2000;
+      var lo = type === 'area' ? 1500 : 6000, hi = type === 'area' ? 8000 : 35000, cellM = type === 'area' ? 700 : 2000, freeM = type === 'area' ? AREA_M : TOWN_M;
       var ms = S.mScale(state, C.stops[0].y), x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
       C.stops.forEach(function (s0) { x0 = Math.min(x0, s0.x); x1 = Math.max(x1, s0.x); y0 = Math.min(y0, s0.y); y1 = Math.max(y1, s0.y); });
       var pad = hi / ms, cellPx = cellM / ms, cells = {};
@@ -1533,7 +1540,7 @@
       cand.sort(function (a, b) { return b.score - a.score; });
       var top = cand.slice(0, 8), pick = top[Math.floor(rnd(state) * top.length) % top.length];
       var R = ensureReq(state), base = rewardBase(state), days = type === 'area' ? 40 : 60;
-      return { id: R.nid++, type: type, city: C.key, town: C.town, cc: C.cc, spot: { x: pick.p.x, y: pick.p.y }, r: type === 'area' ? 500 : 1000,
+      return { id: R.nid++, type: type, city: C.key, town: C.town, cc: C.cc, spot: { x: pick.p.x, y: pick.p.y }, r: type === 'area' ? AREA_M : TOWN_M,
         pop: Math.round(pick.pop), jobs: Math.round(pick.jobs), km: Math.round(pick.d / 100) / 10, start: state.day, deadline: state.day + days, reward: round5k(base * (type === 'area' ? 1.5 : 2.2)) };
     }
     return null;
@@ -1600,12 +1607,12 @@
         if (P.d || !P.cc || P.cc === C.cc || P.x < x0 - pad || P.x > x1 + pad || P.y < y0 - pad || P.y > y1 + pad) return;
         var dC = Infinity; C.stops.forEach(function (s0) { dC = Math.min(dC, distM(state, P, s0)); });
         if (dC < 8000 || dC > 60000) return;
-        if (nearestDist(state, P, all) < 2000) return;
+        if (nearestDist(state, P, all) < TOWN_M) return;
         cand.push({ P: P, d: dC });
       });
       if (!cand.length) return null;
       var pick = pickWeighted(state, cand, function (c) { return Math.sqrt(c.P.p) * Math.exp(-c.d / 30000); });
-      return reqBase(state, C, 'border', { spot: { x: pick.P.x, y: pick.P.y }, r: 1000, dbName: pick.P.n, ccB: pick.P.cc, pop: pick.P.p, km: Math.round(pick.d / 100) / 10, real: 1 });
+      return reqBase(state, C, 'border', { spot: { x: pick.P.x, y: pick.P.y }, r: TOWN_M, dbName: pick.P.n, ccB: pick.P.cc, pop: pick.P.p, km: Math.round(pick.d / 100) / 10, real: 1 });
     },
     fresh: function (state, C, all) {
       if (!PLACES || !all.length) return null;
@@ -1948,7 +1955,7 @@
     var sMap = S.stationMap(state), near = [];
     groups = r.type === 'airport' ? netGroups(state, true) : groups || netGroups(state);
     var cityGroups = reqCityGroups(state, r, groups);
-    working(state).forEach(function (L) { L.stations.forEach(function (id) { var s0 = sMap.get(id); if (s0 && (distM(state, s0, r.spot) <= r.r || (r.alt && distM(state, s0, r.alt) <= r.r)) && near.indexOf(s0) < 0) near.push(s0); }); });   // v137: or near the named place's own centre
+    working(state).forEach(function (L) { L.stations.forEach(function (id) { var s0 = sMap.get(id); if (s0 && distM(state, s0, r.spot) <= r.r && near.indexOf(s0) < 0) near.push(s0); }); });
     if (!near.length) return { done: false, text: r.type === 'airport' ? 'The airport stop is gone' : 'No stop near the marker yet' };
     var ok = near.some(function (s0) { return cityGroups[groups(s0.id)]; });
     if (r.type === 'airport') return ok ? { done: true, text: 'Joined to ' + r.town + ' on the ground' } : { done: false, text: 'Not joined to ' + r.town + ' on the ground yet' };
@@ -1998,7 +2005,7 @@
 
   var api = {
     ensure: ensureGoals, check: function (s) { return check(s); }, achList: achList, ACH_GROUPS: GROUPS, checkAch: checkAch, skip: skip, progress: progress, metrics: metrics, fx: fx, seasonOf: seasonOf, SEASONS: SEASONS,
-    activeEvents: activeEvents, ensureReq: ensureReq, reqProgress: reqProgress, reqNearest: reqNearest, SPOT_M: SPOT_M, RETIRE_DAYS: RETIRE_DAYS, goalDays: goalDays, corridorLegs: corridorLegs, firstOpenLeg: firstOpenLeg, capitalsJoined: capitalsJoined, journeyStep: journeyStep, journeyName: journeyName, abandonJourney: abandonJourney, makeJourney: makeJourney, checkJourney: checkJourney, POI_KINDS: POI_KINDS, netGroups: netGroups, setPlaces: setPlaces, makeLink: makeLink, declineRequest: declineRequest, moodOf: moodOf, makeRequest: makeRequest, checkRequests: checkRequests, spawnEvent: spawnEvent, EVENT_TYPES: EVENT_TYPES, GOAL_TYPES: Object.keys(MAKERS), makeGoal: function (state, key) { return makeGoal(state, key, metrics(state)); }, YEAR: YEAR
+    activeEvents: activeEvents, ensureReq: ensureReq, reqProgress: reqProgress, reqNearest: reqNearest, SPOT_M: SPOT_M, RETIRE_DAYS: RETIRE_DAYS, LM_M: LM_M, goalDays: goalDays, corridorLegs: corridorLegs, firstOpenLeg: firstOpenLeg, capitalsJoined: capitalsJoined, journeyStep: journeyStep, journeyName: journeyName, abandonJourney: abandonJourney, makeJourney: makeJourney, checkJourney: checkJourney, POI_KINDS: POI_KINDS, netGroups: netGroups, setPlaces: setPlaces, makeLink: makeLink, declineRequest: declineRequest, moodOf: moodOf, makeRequest: makeRequest, checkRequests: checkRequests, spawnEvent: spawnEvent, EVENT_TYPES: EVENT_TYPES, GOAL_TYPES: Object.keys(MAKERS), makeGoal: function (state, key) { return makeGoal(state, key, metrics(state)); }, YEAR: YEAR
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TGGoals = api;

@@ -272,7 +272,7 @@
         return;
       }
       if (!g.spot) return;
-      var p = toScreen(g.spot), r = Math.max(10, (g.key === 'spot' ? (TGGoals.SPOT_M || 1000) : 400) / S.mScale(state, g.spot.y) * V.s), pulse = 1 + 0.08 * Math.sin(t * 3);
+      var p = toScreen(g.spot), r = Math.max(10, (g.key === 'spot' ? (TGGoals.SPOT_M || 1000) : (TGGoals.LM_M || 500)) / S.mScale(state, g.spot.y) * V.s), pulse = 1 + 0.08 * Math.sin(t * 3);
       ctx.strokeStyle = '#FFCB0D'; ctx.fillStyle = 'rgba(255,203,13,0.12)'; ctx.lineWidth = 2.5; ctx.setLineDash([8, 6]);
       ctx.beginPath(); ctx.arc(p.x, p.y, r * pulse, 0, 6.283); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
       ctx.fillStyle = '#FFCB0D'; ctx.beginPath(); ctx.arc(p.x, p.y, 5, 0, 6.283); ctx.fill();
@@ -323,15 +323,6 @@
         ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'center';
         var tl = r.type === 'ferry' ? '⛴ ferry from: ' + tBest.name : r.type === 'stlink' ? '🏛 join to: ' + tBest.name : '🏛 ' + r.town + ' network (nearest: ' + tBest.name + ')';
         ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(20,21,23,0.85)'; ctx.strokeText(tl, q.x, q.y + qr + 15); ctx.fillStyle = '#CDB2FF'; ctx.fillText(tl, q.x, q.y + qr + 15);
-        ctx.textAlign = 'left';
-      }
-      if (r.alt) {   // v137: a stop near the named place's own centre counts too
-        var pa = toScreen(r.alt), ra = Math.max(12, r.r / S.mScale(state, r.alt.y) * V.s);
-        ctx.strokeStyle = '#B07CFF'; ctx.fillStyle = 'rgba(176,124,255,0.08)'; ctx.lineWidth = 2; ctx.setLineDash([4, 6]);
-        ctx.beginPath(); ctx.arc(pa.x, pa.y, ra, 0, 6.283); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
-        ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'center';
-        var la2 = 'or ' + r.place + ' centre';
-        ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(20,21,23,0.85)'; ctx.strokeText(la2, pa.x, pa.y - ra - 6); ctx.fillStyle = '#CDB2FF'; ctx.fillText(la2, pa.x, pa.y - ra - 6);
         ctx.textAlign = 'left';
       }
       var p = toScreen(r.spot), rr = Math.max(12, r.r / S.mScale(state, r.spot.y) * V.s), pulse = 1 + 0.06 * Math.sin(t * 2.5);
@@ -1050,27 +1041,6 @@
   function pumpNames() {
     if (nameBusy || !nameQueue.length || !state) return;
     var st = state, id = nameQueue.shift();
-    if (typeof id === 'string' && id.indexOf('alt:') === 0) {   // v137: the named place's own centre (Howth village, not just the busy block on Howth Head) counts too
-      var aq = ((st.req && st.req.active) || []).filter(function (q) { return 'alt:' + q.id === id; })[0];
-      if (!aq || !aq.place) return pumpNames();
-      nameBusy = true;
-      var al = map.unproject(L.point(centerPx.x + aq.spot.x, centerPx.y + aq.spot.y), Z);
-      fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q=' + encodeURIComponent(aq.place) + (aq.ccB || aq.cc ? '&countrycodes=' + (aq.ccB || aq.cc).toLowerCase() : '') +
-            '&viewbox=' + (al.lng - 0.15).toFixed(4) + ',' + (al.lat + 0.1).toFixed(4) + ',' + (al.lng + 0.15).toFixed(4) + ',' + (al.lat - 0.1).toFixed(4) + '&bounded=1')
-        .then(function (r) { if (!r.ok) throw new Error('bad status'); return r.json(); })
-        .then(function (list) {
-          var best = null, bd = Infinity, hasPlace = (list || []).some(function (h) { return (h.category || h.class) === 'place'; });
-          (list || []).forEach(function (h) {
-            if ((h.category || h.class) !== (hasPlace ? 'place' : 'boundary')) return;   // the village or town point first: an area's middle can be anywhere
-            var gp = map.project(L.latLng(+h.lat, +h.lon), Z), q = { x: gp.x - centerPx.x, y: gp.y - centerPx.y }, d = Math.hypot(q.x - aq.spot.x, q.y - aq.spot.y) * S.mScale(state, q.y);
-            if (d < bd) { bd = d; best = q; }
-          });
-          if (best && bd > 300 && bd < 5000) { aq.alt = best; scheduleSave(); }
-        })
-        .catch(function () { aq.altAsked = 0; })
-        .then(function () { setTimeout(function () { nameBusy = false; pumpNames(); }, 1100); });
-      return;
-    }
     if (typeof id === 'string' && id.indexOf('req:') === 0) {   // v93: name of a city request's place
       var rq = ((st.req && st.req.active) || []).filter(function (q) { return 'req:' + q.id === id; })[0];
       if (!rq) return pumpNames();
@@ -1083,7 +1053,6 @@
           var pl = rq.type === 'area' ? (a.suburb || a.neighbourhood || a.quarter || a.city_district || a.village || a.town || a.hamlet)
             : rq.real ? (a.city || a.town || a.village || a.municipality || a.hamlet) : (a.village || a.town || a.suburb || a.hamlet || a.city || a.municipality);
           rq.place = pl && pl !== rq.town ? pl : (rq.dbName || a.suburb || a.neighbourhood || a.village || a.town || '');
-          if (rq.place && !rq.real && (rq.type === 'town' || rq.type === 'area') && !rq.altAsked) { rq.altAsked = 1; nameQueue.unshift('alt:' + rq.id); }
           if (a.country_code) rq.ccB = a.country_code.toUpperCase();
           scheduleSave(); if (ui.sheet === 'goals') renderSheet();
         })
@@ -1515,7 +1484,7 @@
     }).join('') + '</div>';
     var lms = []; (state.landmarks || []).forEach(function (l) {
       var d = TGOsm.LANDMARK[l.kind]; if (!d) return;
-      for (var i = 0; i < c.stops.length; i++) { var s0 = c.stops[i]; if (Math.hypot(l.x - s0.x, l.y - s0.y) * S.mScale(state, s0.y) <= 400) { lms.push(d.icon + ' ' + esc(l.name)); break; } }
+      for (var i = 0; i < c.stops.length; i++) { var s0 = c.stops[i]; if (Math.hypot(l.x - s0.x, l.y - s0.y) * S.mScale(state, s0.y) <= ((window.TGGoals && TGGoals.LM_M) || 500)) { lms.push(d.icon + ' ' + esc(l.name)); break; } }
     });
     if (lms.length) h += '<p class="muted small"><b>Landmarks served (' + lms.length + ')</b>: ' + lms.slice(0, 12).join(' · ') + (lms.length > 12 ? ' and ' + (lms.length - 12) + ' more' : '') + '</p>';
     h += reqHistHtml(myHist, 20, false);
@@ -2023,6 +1992,7 @@
     if (r.type === 'fresh') return pl + ' wants a network';
     return r.type === 'area' ? 'A stop for ' + pl : 'Connect ' + pl + ' to ' + esc(r.town);
   }
+  function rDist(r) { return r.r >= 1000 ? (r.r / 1000) + " km" : r.r + " m"; }   // v137: the circle size as written in the request
   function reqDesc(r) {
     var pl = esc(r.place || r.dbName || 'This place');
     if (r.type === 'link') return 'Join ' + esc(r.town) + ' to ' + pl + ' (' + num(r.pop) + ' people, ' + num(r.km) + ' km away). ' + (r.ground ? '<b>Ground only</b>: trains, coaches, buses or ferries, no flights.' : '<b>Any way</b>, flights included.') +
@@ -2033,10 +2003,10 @@
     if (r.type === 'twin') return esc(r.town) + ' and ' + pl + ' (' + flagOf(r.ccB) + ', ' + num(r.km) + ' km away) want to be twin towns. Join them ' + (r.ground ? '<b>on the ground</b> (trains, coaches, buses, ferries; no flights)' : '<b>any way</b>, flights included') + '; changes fine. Any of your stops in ' + pl + ' joined to ' + esc(r.town) + '\'s network counts. Both towns\' moods +15.';
     if (r.type === 'poi') return pl + ', ' + esc(r.town) + '\'s ' + ((window.TGGoals && TGGoals.POI_KINDS[r.lmKind]) || 'landmark') + ' ' + r.km + ' km from its nearest stop, has no stop. Put a stop within 500 m of it, joined to ' + esc(r.town) + '\'s network.';
     if (r.type === 'airport') return pl + (r.code ? ' (' + esc(r.code) + ')' : '') + ', ' + r.km + ' km from ' + esc(r.town) + ', has flights but no way to get there on the ground. Join it to ' + esc(r.town) + '\'s network with trains, buses, trams or coaches (changes fine, flights don\'t count).';
-    if (r.type === 'border') return pl + ' (' + flagOf(r.ccB) + ' ' + num(r.pop) + ' people, ' + r.km + ' km away over the border) wants a link to ' + esc(r.town) + '. Put a stop within 1 km of the marker, joined to ' + esc(r.town) + '\'s network.';
+    if (r.type === 'border') return pl + ' (' + flagOf(r.ccB) + ' ' + num(r.pop) + ' people, ' + r.km + ' km away over the border) wants a link to ' + esc(r.town) + '. Put a stop within ' + rDist(r) + ' of the marker, joined to ' + esc(r.town) + '\'s network.';
     if (r.type === 'fresh') return pl + ' (' + num(r.pop) + ' people, ' + r.km + ' km from your nearest stop) has none of your lines yet. Open lines with at least ' + r.need + ' stops within ' + Math.round(r.r / 1000) + ' km of the centre. It doesn\'t need to join anything else.';
-    return r.type === 'area' ? pl + ', ' + r.km + ' km from ' + esc(r.town) + '\'s nearest stop, has no stop: ' + num(r.pop) + ' people live and ' + num(r.jobs) + ' work there. Put a stop within 500 m of the marker' + (r.alt ? ' (or of ' + esc(r.place) + '\'s centre)' : '') + ', joined to ' + esc(r.town) + '\'s network.'
-      : pl + ' (' + num(r.pop) + ' people, ' + r.km + ' km out) wants a link into ' + esc(r.town) + '. Put a stop within 1 km of the marker' + (r.alt ? ' (or of ' + esc(r.place) + '\'s centre)' : '') + ', on a line joined to ' + esc(r.town) + '\'s network (a shared stop or a short walk counts).';
+    return r.type === 'area' ? pl + ', ' + r.km + ' km from ' + esc(r.town) + '\'s nearest stop, has no stop: ' + num(r.pop) + ' people live and ' + num(r.jobs) + ' work there. Put a stop within ' + rDist(r) + ' of the marker, joined to ' + esc(r.town) + '\'s network.'
+      : pl + ' (' + num(r.pop) + ' people, ' + r.km + ' km out) wants a link into ' + esc(r.town) + '. Put a stop within ' + rDist(r) + ' of the marker, on a line joined to ' + esc(r.town) + '\'s network (a shared stop or a short walk counts).';
   }
   function requestsHtml(T) {
     if (!T.ensureReq) return '';
@@ -2105,10 +2075,7 @@
     return h;
   }
   function pumpReqNames() {   // the marker's place name (suburb, village or town) from OpenStreetMap
-    ((state && state.req && state.req.active) || []).forEach(function (r) {
-      if (r.place === undefined && !r.asked) { r.asked = 1; nameQueue.unshift('req:' + r.id); pumpNames(); }
-      else if (r.place && !r.real && (r.type === 'town' || r.type === 'area') && !r.altAsked) { r.altAsked = 1; nameQueue.unshift('alt:' + r.id); pumpNames(); }   // v137: requests named before
-    });   // goes ahead of stop names
+    ((state && state.req && state.req.active) || []).forEach(function (r) { if (r.place === undefined && !r.asked) { r.asked = 1; nameQueue.unshift('req:' + r.id); pumpNames(); } });   // goes ahead of stop names
   }
 
   function sheetGoals() {
