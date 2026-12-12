@@ -153,19 +153,50 @@
 
     var result = new Map();
     lines.forEach(function (L) {
-      var pts = [];
+      var segs = [];   // v129: the offset pieces of the line, joined below without sideways steps
       (perLine.get(L.id) || []).forEach(function (g) {
-        if (!g.subs || !g.subs.length) { pts.push(g.p, g.q); return; }
+        if (!g.subs || !g.subs.length) { segs.push({ a: { x: g.p.x, y: g.p.y }, b: { x: g.q.x, y: g.q.y } }); return; }
         var span = g.tq - g.tp;
         g.subs.forEach(function (s) {
           var ua = (s.a - g.tp) / span, ub = (s.b - g.tp) / span;
-          pts.push({ x: g.p.x + (g.q.x - g.p.x) * ua + g.n.x * s.off, y: g.p.y + (g.q.y - g.p.y) * ua + g.n.y * s.off });
-          pts.push({ x: g.p.x + (g.q.x - g.p.x) * ub + g.n.x * s.off, y: g.p.y + (g.q.y - g.p.y) * ub + g.n.y * s.off });
+          segs.push({ a: { x: g.p.x + (g.q.x - g.p.x) * ua + g.n.x * s.off, y: g.p.y + (g.q.y - g.p.y) * ua + g.n.y * s.off },
+                      b: { x: g.p.x + (g.q.x - g.p.x) * ub + g.n.x * s.off, y: g.p.y + (g.q.y - g.p.y) * ub + g.n.y * s.off } });
         });
       });
+      smoothJoins(segs, spacing);
+      var pts = [];
+      segs.forEach(function (sg) { pts.push(sg.a, sg.b); });
       result.set(L.id, pts.length ? dedupe(pts) : L.base.slice());
     });
     return result;
+  }
+
+  /* v129: where two pieces of a line meet but were shifted by different amounts (a line running beside another for part of its way),
+     they used to be joined by a short sideways step. At a bend the pieces now meet where their shifted lines cross; along a straight
+     stretch the line slides across gently, like a lane change. A join is only changed when the result stays close (within a few line widths). */
+  function smoothJoins(segs, spacing) {
+    var maxMove = Math.max(1, spacing) * 4;
+    for (var i = 0; i < segs.length - 1; i++) {
+      var A = segs[i], B = segs[i + 1];
+      var gap = Math.hypot(B.a.x - A.b.x, B.a.y - A.b.y);
+      if (gap < 0.01) continue;   // already joined
+      var dax = A.b.x - A.a.x, day = A.b.y - A.a.y, la = Math.hypot(dax, day);
+      var dbx = B.b.x - B.a.x, dby = B.b.y - B.a.y, lb = Math.hypot(dbx, dby);
+      if (la < 1e-6 || lb < 1e-6) continue;
+      var ux = dax / la, uy = day / la, vx = dbx / lb, vy = dby / lb, cross = ux * vy - uy * vx;
+      if (Math.abs(cross) > 1e-3) {   // a bend: meet where the two shifted lines cross
+        var t = ((B.a.x - A.a.x) * vy - (B.a.y - A.a.y) * vx) / (dax * vy - day * vx);
+        var X = { x: A.a.x + dax * t, y: A.a.y + day * t };
+        var ta = ((X.x - A.a.x) * ux + (X.y - A.a.y) * uy), tb = ((B.b.x - X.x) * vx + (B.b.y - X.y) * vy);
+        if (ta > 0.01 && tb > 0.01 && Math.hypot(X.x - A.b.x, X.y - A.b.y) <= maxMove && Math.hypot(X.x - B.a.x, X.y - B.a.y) <= maxMove) { A.b = X; B.a = { x: X.x, y: X.y }; }
+      } else if (ux * vx + uy * vy > 0) {   // the same direction, shifted sideways: a gentle lane change (about 1 across in 4 along), not a notch
+        var back = Math.min(gap * 4, la * 0.45, lb * 0.45);
+        if (back > 0.01) {
+          A.b = { x: A.b.x - ux * back / 2, y: A.b.y - uy * back / 2 };
+          B.a = { x: B.a.x + vx * back / 2, y: B.a.y + vy * back / 2 };
+        }
+      }
+    }
   }
 
   /* Point at distance d along a polyline, plus its heading. */

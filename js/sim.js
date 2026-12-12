@@ -351,9 +351,9 @@
     // v123: who travels where and by which route does not depend on vehicles (waits are a fixed 4 minutes), so when only vehicles or
     // vehicle types changed since the last calculation (same day, same homes and jobs, same lines, stops and events) the routes are reused
     // and only capacity, riders and money are worked out again: adding vehicles is then near instant instead of a full recalculation.
-    var sig = netSig(state, fx, lines, sMap), NB = state.blocks.length, captured = 0, walks, homeSt, potential, routes, flows;
+    var sig = netSig(state, fx, lines, sMap), NB = state.blocks.length, captured = 0, walks, homeSt, potential, routes, flows, served, cov;
     var C = netCache && netCache.sig === sig ? netCache : null;
-    if (C) { walks = C.walks; homeSt = C.homeSt; potential = C.potential; routes = C.routes; flows = C.flows; }
+    if (C) { walks = C.walks; homeSt = C.homeSt; potential = C.potential; routes = C.routes; flows = C.flows; served = C.served; cov = C.cov; }
     else {
     // walking between stops that are close together: a change of line with a short walk on top
     var walks = walkLinks(state, sMap, lines.filter(function (L) { return !fx.strike[L.id]; }));
@@ -369,6 +369,10 @@
     var groundReach = reachList(state, sMap, undefined, true);
     var homeSt = state.blocks.map(function (b) { return nearestReach(b, groundReach); });
     var homeStAir = state.blocks.map(function (b) { return nearestReach(b, reach); });
+    // v127: which blocks have a stop in reach, and the totals, handed back with the numbers: the goal check (people within reach) and
+    // tomorrow's growth used to work this out again on the page at the end of each day, which made the day end stutter on phones
+    var served = new Uint8Array(state.blocks.length), cov = { pop: 0, jobs: 0, popReached: 0, jobsReached: 0, n: state.blocks.length };
+    state.blocks.forEach(function (b, i) { cov.pop += b.pop; cov.jobs += b.jobs; if (homeStAir[i] !== null) { served[i] = 1; cov.popReached += b.pop; cov.jobsReached += b.jobs; } });
     var od = new Map();
     var D0c = BAL.gravityM / state.mpp;                 // grid size only; the exact scale is worked out per origin
     var potential = 0, captured = 0;
@@ -572,7 +576,7 @@
       });
     });
 
-    netCache = { sig: sig, walks: walks, homeSt: homeSt, potential: potential, routes: routes, flows: flows };
+    netCache = { sig: sig, walks: walks, homeSt: homeSt, potential: potential, routes: routes, flows: flows, served: served, cov: cov };
     }   // end of the part that v123 reuses
     var ratio = new Map();
     flows.forEach(function (f, k) {
@@ -636,13 +640,15 @@
     stats.cost += state.stations.length * BAL.stationDay;
     stats.profit = stats.revenue - stats.cost;
     stats.captured = captured;
+    stats.cov = cov;   // v127: people and jobs within reach of a stop (S.coverage), for the goals and Stats
+    try { Object.defineProperty(stats, '_served', { value: served, enumerable: false, configurable: true }); } catch (e) { /* ignore */ }
     stats.walk = walks;
     stats._day = state.day; stats._nb = state.blocks.length; stats._nl = state.lines.length;
     return stats;
   }
 
   /* ---------- growth and the daily tick ---------- */
-  function grow(state) {
+  function grow(state, srv) {   // v127: srv = which blocks have a stop in reach, from the last calculation (blocks added since are checked here)
     var r = rng(state);
     var reach = reachList(state);
     // Saves from before the growth ceiling (v50): every block stops growing where it is (cap 0 and jcap 0). Blocks from then on get a ceiling.
@@ -653,10 +659,10 @@
       state.rbg = 1;
     }
     function room(v, cap) { return cap > 0 ? Math.max(0, 1 - v / cap) : 0; }
-    state.blocks.forEach(function (b) {
+    state.blocks.forEach(function (b, bi) {
       if (b.cap === undefined) { b.cap = b.pop * BAL.growthCap; b.jcap = b.jobs * BAL.growthCap; }   // a new block may grow to 4x its size when it appeared
       if (b.cap === 0 && b.jcap === 0) return;   // frozen
-      var served = nearestReach(b, reach) !== null;
+      var served = srv && bi < srv.length ? srv[bi] === 1 : nearestReach(b, reach) !== null;
       var g = (0.003 + r() * 0.006) * (served ? 2.2 : 1), bonus = served ? BAL.growthServedBonus : 1;
       // logistic: growth slows as the block nears its ceiling (50% higher ceiling near a working stop)
       b.pop *= 1 + g * room(b.pop, b.cap * bonus);
@@ -688,7 +694,7 @@
     if (HOOKS.events) events = events.concat(HOOKS.events(state) || []);
     if (state.balance < 0) state.negDays += 1; else state.negDays = 0;
     if (state.negDays >= BAL.bankruptDays) { state.over = true; events.push({ type: 'over' }); }
-    grow(state);
+    grow(state, opts.served || (state.stats && state.stats._served));
     if (!opts.later) {   // v75: with later, game.js works the new numbers out in the background and checks the goals when they are in
       state.stats = computeNetwork(state);
       if (HOOKS.goals) events = events.concat(HOOKS.goals(state) || []);

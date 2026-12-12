@@ -1122,6 +1122,7 @@
     calc.lastMs = d.ms;
     if (calc.again) { calc.again = false; sendCalc(); return; }   // something changed while it was working: do it again with the latest network
     state.stats = d.stats;
+    if (d.served) { try { Object.defineProperty(state.stats, '_served', { value: d.served, enumerable: false, configurable: true }); } catch (e) { /* ignore */ } }   // v127: for tomorrow's growth
     calcDone();
   }
   function calcDone() {
@@ -1469,14 +1470,14 @@
   /* ---------- v86: undo ----------
      After every change the game remembers how the stations and lines looked before it, and what it cost.
      Undo puts them back and gives the money back (vehicles at full price). Station names found since are kept. */
-  var undo = { stack: [], cur: null, mark: 0 };
+  var undo = { stack: [], cur: null, mark: 0, redo: [] };   // v130: redo, for an undo pressed by mistake
   function undoSig() {
     return JSON.stringify([state.stations.map(function (s) { return s.id; }), state.lines.map(function (L) {
       return [L.id, L.stations, L.flips, L.vehicles, L.tier || 0, L.mode, L.color, L.autoNamed ? '' : (L.name || ''), L.branchOf || 0];
     })]);
   }
   function undoSnap(sig) { return { sig: sig, stations: JSON.parse(JSON.stringify(state.stations)), lines: JSON.parse(JSON.stringify(state.lines)), lineCount: state.lineCount }; }
-  function undoReset() { undo.stack = []; undo.cur = state ? undoSnap(undoSig()) : null; undo.mark = state ? state.balance : 0; }
+  function undoReset() { undo.stack = []; undo.redo = []; undo.cur = state ? undoSnap(undoSig()) : null; undo.mark = state ? state.balance : 0; }
   function undoLabel(a, b) {
     var la = {}, lb = {}; a.lines.forEach(function (L) { la[L.id] = L; }); b.lines.forEach(function (L) { lb[L.id] = L; });
     var nm = function (L) { return lineRaw(L); };
@@ -1506,34 +1507,54 @@
     var now = undoSnap(sig);
     undo.stack.push({ snap: undo.cur, cost: undo.mark - state.balance, label: undoLabel(undo.cur, now) });
     if (undo.stack.length > 30) undo.stack.shift();
+    undo.redo = [];   // a new change: what was undone can't be redone any more
     undo.cur = now; undo.mark = state.balance;
-    showUndo();
+    showUndo(true);
   }
   function undoMark() { if (state) undo.mark = state.balance; }   // money that came in or went out for other reasons (a new day, a goal) is not part of the next change
-  function showUndo() {
-    var b = $('undoBtn'); if (!b) return;
-    var top = undo.stack[undo.stack.length - 1];
-    if (!top || !state) { b.className = 'undobtn hidden'; return; }
-    b.innerHTML = '↶ Undo <span>' + esc(top.label) + '</span>';
-    b.className = 'undobtn';
-    clearTimeout(ui.undoTimer); ui.undoTimer = setTimeout(function () { b.className = 'undobtn hidden'; }, 9000);
+  // v130: Undo and Redo stay under the top bar while there is something to undo or redo; what they would undo is shown for 9 s after a change
+  function showUndo(fresh) {
+    var b = $('undoBtn'), r = $('redoBtn'); if (!b) return;
+    var top = undo.stack[undo.stack.length - 1], rtop = undo.redo[undo.redo.length - 1];
+    if (fresh) { ui.undoLong = true; clearTimeout(ui.undoTimer); ui.undoTimer = setTimeout(function () { ui.undoLong = false; showUndo(); }, 9000); }
+    if (!top || !state) b.className = 'undobtn hidden';
+    else { b.innerHTML = '↶ Undo' + (ui.undoLong ? ' <span>' + esc(top.label) + '</span>' : ''); b.title = 'Undo: ' + top.label; b.className = 'undobtn'; }
+    if (!r) return;
+    if (!rtop || !state) r.className = 'undobtn hidden';
+    else { r.innerHTML = '↷ Redo' + (ui.undoLong ? ' <span>' + esc(rtop.label) + '</span>' : ''); r.title = 'Redo: ' + rtop.label; r.className = 'undobtn'; }
   }
-  function doUndo() {
-    var e = undo.stack.pop(); if (!e || !state) { toast('Nothing to undo'); return; }
+  function undoRestore(snap) {   // put stations and lines back as in snap (keeping names found since)
     if (ui.editing) { ui.editing = null; ui.insertMode = false; ui.hover = null; }
     var curS = S.stationMap(state);
-    state.stations = e.snap.stations.map(function (s) { return curS.get(s.id) || JSON.parse(JSON.stringify(s)); });
-    state.lines = JSON.parse(JSON.stringify(e.snap.lines));
-    state.lineCount = e.snap.lineCount;
-    state.balance += e.cost;
+    state.stations = snap.stations.map(function (s) { return curS.get(s.id) || JSON.parse(JSON.stringify(s)); });
+    state.lines = JSON.parse(JSON.stringify(snap.lines));
+    state.lineCount = snap.lineCount;
+  }
+  function undoAfter() {
     if (ui.selLine && !S.lineById(state, ui.selLine)) { ui.selLine = null; if (ui.sheet === 'line' || ui.sheet === 'branch') ui.sheet = 'none'; }
     if (ui.selStation && !S.stationMap(state).get(ui.selStation)) { ui.selStation = null; if (ui.sheet === 'station') ui.sheet = 'none'; }
     ui.branchPick = null; ui.trip = null; if (ui.sheet === 'trip') ui.sheet = 'none';
     undo.cur = undoSnap(undoSig()); undo.mark = state.balance;
     ui.undoing = true; afterChange(); ui.undoing = false;
     renderDock();
+  }
+  function doRedo() {
+    var r = undo.redo.pop(); if (!r || !state) { toast('Nothing to redo'); return; }
+    undo.stack.push({ snap: undo.cur, cost: r.cost, label: r.label });
+    undoRestore(r.snap);
+    state.balance -= r.cost;   // the change costs again what undoing it gave back
+    undoAfter();
+    toast('Redone: ' + r.label + (Math.abs(r.cost) >= 1 ? (r.cost > 0 ? ' (' + fmt(r.cost) + ')' : ' (' + fmt(-r.cost) + ' back)') : ''), 3500);
+    showUndo(true);
+  }
+  function doUndo() {
+    var e = undo.stack.pop(); if (!e || !state) { toast('Nothing to undo'); return; }
+    undo.redo.push({ snap: undo.cur, cost: e.cost, label: e.label });   // v130: so it can be redone
+    undoRestore(e.snap);
+    state.balance += e.cost;
+    undoAfter();
     toast('Undone: ' + e.label + (Math.abs(e.cost) >= 1 ? (e.cost > 0 ? ' (' + fmt(e.cost) + ' back)' : ' (' + fmt(-e.cost) + ' paid back)') : ''), 3500);
-    showUndo();
+    showUndo(true);
   }
 
   function renderSheet() {
@@ -1719,7 +1740,9 @@
   function sheetSave() {
     var h = head('Menu', 'Autosave is on. ' + (ui.lastSaved ? 'Last saved at ' + clockTime(ui.lastSaved) + '.' : 'Saving…'));
     var ut = undo.stack[undo.stack.length - 1];
-    h += '<div class="btnrow"><button type="button" class="btn" data-act="undo"' + (ut ? '' : ' disabled') + '>↶ Undo' + (ut ? ': ' + esc(ut.label) : ' (nothing to undo)') + '</button></div>' + (undo.stack.length > 1 ? '<p class="muted small">' + undo.stack.length + ' changes can be undone, newest first. Undo works for building and changing lines and stations since the game was opened.</p>' : '');
+    var rt = undo.redo[undo.redo.length - 1];   // v130
+    h += '<div class="btnrow"><button type="button" class="btn" data-act="undo"' + (ut ? '' : ' disabled') + '>↶ Undo' + (ut ? ': ' + esc(ut.label) : ' (nothing to undo)') + '</button></div>' +
+      (rt ? '<div class="btnrow"><button type="button" class="btn" data-act="redo">↷ Redo: ' + esc(rt.label) + '</button></div>' : '') + (undo.stack.length > 1 ? '<p class="muted small">' + undo.stack.length + ' changes can be undone, newest first. Undo works for building and changing lines and stations since the game was opened.</p>' : '');
     h += mapDataHtml();
     h += rebalanceHtml();
     h += viewSettingsHtml();
@@ -1851,7 +1874,7 @@
 
   function sheetStats() {
     var st = state.stats || { riders: 0, revenue: 0, cost: 0, profit: 0, waiting: {}, lines: {} };
-    var cov = S.coverage(state), vehicles = 0, km = 0, working = 0;
+    var cov = st.cov && st.cov.n === state.blocks.length ? st.cov : S.coverage(state), vehicles = 0, km = 0, working = 0;   // v127: from the last calculation
     state.lines.forEach(function (L) { vehicles += L.vehicles; km += S.lineLenM(state, L) / 1000; if (L.stations.length >= 2) working++; });
     var h = head('Network stats', 'Day ' + state.day);
     h += '<div class="stats">' +
@@ -2431,6 +2454,7 @@
       case 'gostop': { var gs = S.stationMap(state).get(id); if (gs) { selectStation(id); fitGame([gs, { x: gs.x + 40, y: gs.y + 40 }, { x: gs.x - 40, y: gs.y - 40 }], true); } break; }
       case 'cityof': { var cs = S.stationMap(state).get(id); if (cs) { ui.cityKey = cityKey(cs); ui.sheet = 'city'; renderSheet(); } break; }
       case 'undo': doUndo(); break;
+      case 'redo': doRedo(); break;
       case 'reqhistall': ui.reqHistAll = true; renderSheet(); break;
       case 'reqfilter': ui.reqFilter = t.getAttribute('data-id'); renderSheet(); break;
       case 'goals': ui.sheet = 'goals'; ui.goalTab = 'goals'; renderSheet(); renderDock(); break;
@@ -2463,6 +2487,7 @@
   var lastSnap = 0, saveFailed = false;
   function save() {
     if (!state) return Promise.resolve();
+    lastSaveAt = Date.now(); if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     var raw;
     try {
       var c = map.getCenter();
@@ -2521,9 +2546,14 @@
   }
   // v114: the end-of-day save at most once every 30 s: at 8x speed a day ends every few seconds, and writing a big save (11 MB) briefly
   // freezes the map. Changes you make and leaving or hiding the game still save at once.
-  var lastDaySave = 0;
-  function daySave() { var now = Date.now(); if (now - lastDaySave < 30000) return; lastDaySave = now; save(); }
-  function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(save, 600); }
+  // v128: autosave at most once every 3 minutes (writing a big save, 12 MB on day 1600, briefly freezes the map, worst on phones).
+  // Every change marks the game as needing a save; leaving or hiding the game, and loading a backup, still save at once.
+  var AUTOSAVE_MS = 180000, lastSaveAt = 0;
+  function daySave() { scheduleSave(); }
+  function scheduleSave() {
+    if (saveTimer) return;   // a save is already coming
+    saveTimer = setTimeout(function () { saveTimer = null; save(); }, Math.max(600, lastSaveAt + AUTOSAVE_MS - Date.now()));
+  }
 
   /* ---------- new game and start screen ---------- */
   function beginGame(st, view) {
@@ -2557,7 +2587,15 @@
     { url: 'https://overpass.kumi.systems/api/interpreter' },
     { url: 'https://overpass.private.coffee/api/interpreter' },
     { url: 'https://z.overpass-api.de/api/interpreter' },
-    { url: 'https://ovp.dresel.systems/api/interpreter', boxes: [{ s: 36, n: 71, w: -11, e: 24 }, { s: 36, n: 46, w: 24, e: 32 }, { s: 62, n: 67, w: -25, e: -11 }] },   // Europe without western Russia, plus Iceland
+    { url: 'https://ovp.dresel.systems/api/interpreter', boxes: [{ s: 36, n: 71.3, w: -11, e: 24 }, { s: 36, n: 46, w: 24, e: 32 }, { s: 62, n: 67, w: -25, e: -11 },   // Europe without western Russia, plus Iceland
+      // v129: more of Europe, clear of Russia, Syria, Iraq, Georgia and Armenia (a wrong guess only costs time: v122 asks the others when this server finds nothing)
+      { s: 59.6, n: 62.5, w: 19.5, e: 27.5 }, { s: 62.5, n: 70.1, w: 20.5, e: 28 },   // Finland (Helsinki, Tampere, Turku, Oulu)
+      { s: 55.7, n: 59.7, w: 24, e: 27.5 }, { s: 51.2, n: 55.7, w: 24, e: 30.5 },      // Estonia, Latvia, Lithuania, Belarus
+      { s: 46, n: 51.6, w: 22, e: 33.5 },                                             // Ukraine (west of 33.5° E) and Moldova
+      { s: 36, n: 42.1, w: 32, e: 36 }, { s: 37.5, n: 41.2, w: 36, e: 43.3 }, { s: 40.8, n: 42.1, w: 32, e: 41.4 },   // the rest of Turkey (Ankara, Adana, Trabzon)
+      { s: 34.5, n: 35.8, w: 32.2, e: 34.7 }, { s: 35.7, n: 36.1, w: 14.1, e: 14.7 }, { s: 34.7, n: 36, w: 23.4, e: 27.4 },   // Cyprus, Malta, Crete and Karpathos
+      { s: 27.5, n: 29.5, w: -18.3, e: -13.3 }, { s: 32.3, n: 33.2, w: -17.4, e: -16.2 }, { s: 36.8, n: 39.8, w: -31.4, e: -24.9 },   // Canary Islands, Madeira, Azores
+      { s: 76.3, n: 80.9, w: 10, e: 34 }] },   // Svalbard
     // v62: the same operator runs one server per continent (Geofabrik extracts). The rectangles are deliberately cautious and stay clear of the borders between extracts.
     { url: 'https://ovp.dresel.systems/api-as/interpreter', boxes: [
       { s: 29.6, n: 33.3, w: 34.2, e: 36.5 },   // Israel and the nearby Levant
@@ -3075,6 +3113,7 @@
     $('banner').addEventListener('click', onSheetClick);
     $('sheet').addEventListener('input', function (e) { if (e.target.id === 'cityQ') { ui.cityQ = e.target.value; var keep = e.target.selectionStart; e.target.blur(); renderSheet(); var ci2 = $('cityQ'); if (ci2) { ci2.focus(); try { ci2.setSelectionRange(keep, keep); } catch (e3) { /* ignore */ } } } });
     $('undoBtn').addEventListener('click', doUndo);
+    $('redoBtn').addEventListener('click', doRedo);
     $('dock').addEventListener('click', function (e) {
       var b = e.target.closest('[data-dock]'); if (!b || !state) return;
       var a = b.getAttribute('data-dock');
@@ -3094,6 +3133,7 @@
       if (e.key === 'Escape') { if (ui.editing) finishEditing(); else { ui.tool = 'move'; ui.sheet = 'none'; ui.selLine = null; ui.selStation = null; renderSheet(); renderDock(); } }
       if (e.key === ' ') { e.preventDefault(); ui.speed = ui.speed === 0 ? 1 : 0; updateHud(); }
       if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z') && !e.shiftKey) { e.preventDefault(); doUndo(); }
+      else if ((e.ctrlKey || e.metaKey) && (((e.key === 'z' || e.key === 'Z') && e.shiftKey) || e.key === 'y' || e.key === 'Y')) { e.preventDefault(); doRedo(); }   // v130
     });
     window.addEventListener('pagehide', save);
     document.addEventListener('visibilitychange', function () { if (document.hidden) save(); });
