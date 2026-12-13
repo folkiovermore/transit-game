@@ -89,7 +89,10 @@
     airRate: 0.004,            // share of residents who take a flight each day (only counts places served by a plane line)
     airGravityM: 1500000,      // flights fall off with distance much more slowly than ground trips
     airMinM: 300000,           // closer than this, flying is not worth it
-    airMetroM: 60000           // how far around an airport counts as the place you are flying to
+    airMetroM: 60000,          // how far around an airport counts as the place you are flying to
+    maxDetour: 7,              // v141: a trip more than this many times slower than driving or flying is not made
+    roadFactor: 1.25, carKmh: 85, carExtraMin: 30,   // driving: road distance is about 1.25x the straight line, plus parking and traffic
+    flyKmh: 800, flyExtraMin: 240                     // flying: 4 hours door to door on top of the flight
   };
 
   var COLORS = ['#FFCB0D', '#E8472B', '#2A64B0', '#3DAA5B', '#F28A1E', '#9B5DE5', '#00BBF9', '#F15BB5'];
@@ -564,6 +567,12 @@
       var bestNode = -1, bd = Infinity;
       (atStation.get(sd) || []).forEach(function (i) { if (res.dist[i] < bd) { bd = res.dist[i]; bestNode = i; } });
       if (bestNode < 0) return;
+      // v141: no absurd detours. A trip whose route through the network is more than maxDetour times slower than the realistic
+      // alternative (driving, or flying for long distances) is not made: nobody goes across Paris by way of London and Warsaw, or
+      // from Tel Aviv to Amman (111 km) on four flights. On the day-1705 save this removed 2.2% of trips and about 38% of profit.
+      var A1 = sMap.get(so), B1 = sMap.get(sd), dK1 = Math.hypot(wrapDx(A1.x - B1.x, state.wsz), A1.y - B1.y) * mScale(state, (A1.y + B1.y) / 2) / 1000;
+      var ref1 = Math.min(dK1 * BAL.roadFactor / BAL.carKmh * 60 + BAL.carExtraMin, BAL.flyExtraMin + dK1 / BAL.flyKmh * 60);
+      if (bd + 2 * BAL.waitMin > BAL.maxDetour * ref1) return;
       var edges = [];
       for (var c = bestNode; res.prev[c] >= 0; c = res.prev[c]) if (res.prevEdge[c]) edges.push(res.prevEdge[c]);
       edges.reverse();
