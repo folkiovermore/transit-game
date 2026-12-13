@@ -2400,6 +2400,8 @@
       case 'selstation': selectStation(id); break;
       case 'goaltab': ui.goalTab = t.getAttribute('data-id'); renderSheet(); break;
       case 'skipgoal': {
+        var gq = ((state.goals && state.goals.active) || []).filter(function (q) { return q.id === id; })[0];   // v142: ask first, a skipped goal does not come back
+        if (gq && !window.confirm('Skip "' + gq.title + '"? It will not come back, and a different goal takes its place.')) break;
         var sk = TGGoals.skip(state, id);
         if (sk) { toast('Skipped: ' + sk.title); scheduleSave(); renderSheet(); }
         break;
