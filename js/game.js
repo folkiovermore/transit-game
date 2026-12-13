@@ -1501,6 +1501,20 @@
       return [L.id, L.stations, L.flips, L.vehicles, L.tier || 0, L.mode, L.color, L.autoNamed ? '' : (L.name || ''), L.branchOf || 0];
     })]);
   }
+  /* v142: a yes/no question with buttons that say what they do (the browser's own box only offers OK and Cancel) */
+  function ask(html, yes, no, onYes) {
+    var bg = document.createElement('div'); bg.className = 'askbg';
+    bg.innerHTML = '<div class="askbox" role="dialog" aria-modal="true"><div>' + html + '</div><div class="lrow"><button type="button" class="btn" data-a="no">' + esc(no) + '</button><button type="button" class="btn danger" data-a="yes">' + esc(yes) + '</button></div></div>';
+    function close() { bg.remove(); document.removeEventListener('keydown', key); }
+    function key(e) { if (e.key === 'Escape') close(); }
+    bg.addEventListener('click', function (e) {
+      var a = e.target.getAttribute && e.target.getAttribute('data-a');
+      if (a === 'yes') { close(); onYes(); } else if (a === 'no' || e.target === bg) close();
+    });
+    document.addEventListener('keydown', key);
+    document.body.appendChild(bg);
+    bg.querySelector('[data-a="no"]').focus();
+  }
   function undoSnap(sig) { return { sig: sig, stations: JSON.parse(JSON.stringify(state.stations)), lines: JSON.parse(JSON.stringify(state.lines)), lineCount: state.lineCount }; }
   function undoReset() { undo.stack = []; undo.redo = []; undo.cur = state ? undoSnap(undoSig()) : null; undo.mark = state ? state.balance : 0; }
   function undoLabel(a, b) {
@@ -2401,9 +2415,11 @@
       case 'goaltab': ui.goalTab = t.getAttribute('data-id'); renderSheet(); break;
       case 'skipgoal': {
         var gq = ((state.goals && state.goals.active) || []).filter(function (q) { return q.id === id; })[0];   // v142: ask first, a skipped goal does not come back
-        if (gq && !window.confirm('Skip "' + gq.title + '"? It will not come back, and a different goal takes its place.')) break;
-        var sk = TGGoals.skip(state, id);
-        if (sk) { toast('Skipped: ' + sk.title); scheduleSave(); renderSheet(); }
+        if (!gq) break;
+        ask('Skip <b>' + esc(gq.title) + '</b>?<br><span class="muted small">It will not come back, and a different goal takes its place.</span>', 'Skip', 'Keep', function () {
+          var sk = TGGoals.skip(state, id);
+          if (sk) { toast('Skipped: ' + sk.title); scheduleSave(); renderSheet(); }
+        });
         break;
       }
       case 'gotospot': {
