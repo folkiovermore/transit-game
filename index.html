@@ -12,6 +12,18 @@
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
 <link rel="stylesheet" href="style.css">
+<script>
+  /* v140: Windows has no flag emoji (it shows "PL" instead of the Polish flag). There, a small font with only the flags
+     (Twemoji, CC BY 4.0, see vendor/flags/LICENSE.md) is used for flags; everything else keeps the device's own font. */
+  (function () {
+    try {
+      var c = document.createElement('canvas'); c.width = c.height = 1; var x = c.getContext('2d', { willReadFrequently: true });
+      x.textBaseline = 'top'; x.font = '100px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif'; x.scale(0.01, 0.01);
+      function colour(t) { var a = []; ['#fff', '#000'].forEach(function (f) { x.clearRect(0, 0, 100, 100); x.fillStyle = f; x.fillText(t, 0, 0); a.push(x.getImageData(0, 0, 1, 1).data.join(',')); }); return a[0] === a[1] && a[0].indexOf('0,0,0,') !== 0; }
+      if (colour('\ud83d\ude0a') && !colour('\ud83c\udde8\ud83c\udded')) document.documentElement.classList.add('noflags');
+    } catch (e) { /* leave the device's own fonts */ }
+  })();
+</script>
 </head>
 <body>
 <div id="app">
