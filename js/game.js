@@ -3100,7 +3100,7 @@
       zoomAnimation: false, fadeAnimation: false, markerZoomAnimation: false,
       doubleClickZoom: false, boxZoom: false, minZoom: 3, maxZoom: 18, attributionControl: true
     }).setView([53.3498, -6.2603], 14);
-    map.attributionControl.setPrefix(false); map.attributionControl.addAttribution('Places © GeoNames (CC BY 4.0)');   // v99: town list for city requests
+    map.attributionControl.setPrefix(false); map.attributionControl.addAttribution('Places © GeoNames (CC BY 4.0)'); if (document.documentElement.classList.contains('noflags')) map.attributionControl.addAttribution('Flags © Twemoji (CC BY 4.0)');   // v140   // v99: town list for city requests
     L.control.scale({ metric: true, imperial: false, position: 'bottomleft', maxWidth: 110 }).addTo(map);
     setTiles();
     centerPx = map.project(map.getCenter(), Z);

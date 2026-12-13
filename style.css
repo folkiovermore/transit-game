@@ -2,9 +2,12 @@
   --bg: #1b1d1f; --panel: rgba(24, 25, 27, 0.95); --line: #45494E; --text: #E9E9E9;
   --muted: #A9ADB2; --pos: #8FD9A6; --neg: #FF8A75; --chip: #34373B; --safe-b: env(safe-area-inset-bottom, 0px); --safe-t: env(safe-area-inset-top, 0px);
 }
+@font-face { font-family: 'Twemoji Country Flags'; src: url('vendor/flags/TwemojiCountryFlags.woff2') format('woff2'); font-display: swap;
+  unicode-range: U+1F1E6-1F1FF, U+1F3F4, U+E0062-E0063, U+E0065, U+E0067, U+E006C, U+E006E, U+E0073-E0074, U+E0077, U+E007F; }   /* v140: flags only, see index.html */
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overscroll-behavior: none;
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; -webkit-tap-highlight-color: transparent; }
+html.noflags body { font-family: 'Twemoji Country Flags', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
 button { font-family: inherit; color: inherit; }
 #app { position: fixed; inset: 0; overflow: hidden; }
 #map { position: absolute; inset: 0; z-index: 1; background: var(--bg); }
