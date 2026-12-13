@@ -409,9 +409,10 @@
 
   /* Each maker returns a goal (without id) or null when it makes no sense for this game right now. */
   var MAKERS = {
-    linelen: function (state, m, base) {
-      var X = Math.max(10, Math.ceil(m.maxKm * 1.6 / 5) * 5);
-      return { kind: 'build', title: 'Build a line ' + X + ' km long', desc: 'One line with at least ' + X + ' km of track.', target: X, reward: round5k(base * 1.0) };
+    linelen: function (state, m, base) {   // v139: ground lines only (a flight is one real flight; long flights have their own goal), and +25% once lines are long
+      var G0 = m.maxLineKmGround, X = G0 * (G0 < 200 ? 1.6 : 1.25), step = X > 500 ? 50 : 5;
+      X = Math.max(10, Math.ceil(X / step) * step);
+      return { kind: 'build', title: 'Build a ground line ' + X + ' km long', desc: 'One line on the ground (no flights) with at least ' + X + ' km of route.', target: X, ground: 1, reward: round5k(base * 1.0) };
     },
     places: function (state, m, base) {
       if (!m.lines) return null;
@@ -768,7 +769,7 @@
     var st = state.stats || { riders: 0, profit: 0, lines: {} };
     var f = 0, text = '', done = false, bad = '';
     switch (g.key) {
-      case 'linelen': f = m.maxKm / g.target; text = m.maxKm.toFixed(1) + ' of ' + g.target + ' km'; break;
+      case 'linelen': { var lk0 = g.ground ? m.maxLineKmGround : m.maxKm; f = lk0 / g.target; text = lk0.toFixed(1) + ' of ' + g.target + ' km'; break; }
       case 'places': f = m.places / g.target; text = m.places + ' of ' + g.target + ' places'; break;
       case 'countries': f = m.ccs.length / g.target; text = m.ccs.length + ' of ' + g.target + ' countries'; break;
       case 'lines': f = m.lines / g.target; text = m.lines + ' of ' + g.target + ' lines'; break;
@@ -943,7 +944,7 @@
       case 'airline': return topLine(function (L) { var ls = stats.lines[L.id]; return L.mode === 'plane' && ls ? ls.riders : null; }, function (v) { return num(v) + ' a day'; });
       case 'starline': return topLine(function (L) { var ls = stats.lines[L.id]; return ls ? ls.profit : null; }, function (v) { return money(v) + ' a day'; });
       case 'busyline': return topLine(function (L) { var ls = stats.lines[L.id]; return ls ? ls.riders : null; }, function (v) { return num(v) + ' a day'; });
-      case 'linelen': return topLine(function (L) { return S.lineLenM(state, L, sMap) / 1000; }, function (v) { return num(v) + ' km'; });
+      case 'linelen': return topLine(function (L) { return g.ground && S.MODES[L.mode].straight ? null : S.lineLenM(state, L, sMap) / 1000; }, function (v) { return num(v) + ' km'; });
       case 'longflight': return topLine(function (L) { return S.MODES[L.mode].straight ? S.lineLenM(state, L, sMap) / 1000 : null; }, function (v) { return num(v) + ' km'; });
       case 'longstops': return topLine(function (L) { return S.stopCount ? S.stopCount(L) : L.stations.length; }, function (v) { return v + ' stops'; });
       case 'capitals': case 'capitalsair': return capitalHint(state, g.key === 'capitalsair');
@@ -1020,6 +1021,9 @@
     G.active.forEach(function (g) {
       if (!MAKERS[g.key]) return;
       if (g.key === 'spot' && g.desc) g.desc = g.desc.replace('within 400 m', 'within 1 km');
+      if (g.key === 'linelen' && !g.ground) {   // v139: an open line-length goal made from a flight becomes a ground one, same reward and days
+        var ng = MAKERS.linelen(state, m, 0); g.title = ng.title; g.desc = ng.desc; g.target = ng.target; g.ground = 1;
+      }
       if ((g.key === 'landmark' || g.key === 'landmarks') && g.desc) g.desc = g.desc.replace('within 400 m', 'within 500 m');   // v137   // v103: busy areas made before 1 km   // a goal type that no longer exists (for example the old "no crowding"): dropped without penalty
       var p = progress(state, g, m);
       if (p.done) {
