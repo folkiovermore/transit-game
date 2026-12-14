@@ -182,8 +182,8 @@
     return '[out:json][timeout:20];(' + t.q.map(function (q) { return q + around + ';'; }).join('') + ');out center tags 60;';
   }
   /* Picks the best real stop: the earlier tag groups in STOP_TAGS win, then the nearest. Returns { name, lat, lng, d } or null. */
-  function pickStop(mode, els, lat, lng, taken) {   // v143: taken(name, lat, lng, d) -> true when another of your stations is already that real stop: the next one is used
-    var t = STOP_TAGS[mode] || STOP_TAGS.any, best = null, bestAny = null;
+  function pickStop(mode, els, lat, lng) {
+    var t = STOP_TAGS[mode] || STOP_TAGS.any, best = null;
     function rank(tags) {
       for (var i = 0; i < t.q.length; i++) {
         var ok = t.q[i].match(/\["([^"]+)"(?:(=|~)"([^"]+)")?\]/g).every(function (part) {
@@ -200,12 +200,9 @@
       var la = e.lat !== undefined ? e.lat : e.center && e.center.lat, lo = e.lon !== undefined ? e.lon : e.center && e.center.lon;
       if (la === undefined || !e.tags || !e.tags.name) return;
       var d = Math.hypot((la - lat) * 111320, (lo - lng) * 111320 * Math.cos(lat * Math.PI / 180)), r = rank(e.tags) + (mode === 'plane' && !e.tags.icao ? 0.5 : 0);   // v86: an airport with an ICAO code wins over a nearby airfield without one
-      var c = { name: e.tags['name:en'] && mode === 'plane' ? e.tags['name:en'] : e.tags.name, lat: la, lng: lo, d: d, r: r, icao: e.tags.icao || '', iata: e.tags.iata || '' };
-      if (!bestAny || r < bestAny.r || (r === bestAny.r && d < bestAny.d)) bestAny = c;
-      if (taken && taken(c.name, la, lo, d)) return;
-      if (!best || r < best.r || (r === best.r && d < best.d)) best = c;
+      if (!best || r < best.r || (r === best.r && d < best.d)) best = { name: e.tags['name:en'] && mode === 'plane' ? e.tags['name:en'] : e.tags.name, lat: la, lng: lo, d: d, r: r, icao: e.tags.icao || '', iata: e.tags.iata || '' };
     });
-    return best || bestAny;   // every real stop here is taken: keep the nearest, as before
+    return best;
   }
 
   /* v74: one query for many stops at once: every tag group of the given modes inside a box. */
