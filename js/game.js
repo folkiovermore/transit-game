@@ -832,12 +832,23 @@
     realBusy = true;
     if (job.manual) toast('Looking for a real stop near ' + s.name + '…', 2500);
     fetchOverpass(TGOsm.stopQuery(job.mode, ll.lat, ll.lng), 30000, null, { s: ll.lat - dLat, n: ll.lat + dLat, w: ll.lng - dLng, e: ll.lng + dLng })
-      .then(function (json) { if (st === state) applyReal(st, s, job, TGOsm.pickStop(job.mode, json && json.elements, ll.lat, ll.lng)); })
+      .then(function (json) { if (st === state) applyReal(st, s, job, TGOsm.pickStop(job.mode, json && json.elements, ll.lat, ll.lng, takenNear(st, s))); })
       .catch(function (e) {
         if (job.manual) toast('Could not look up real stops right now (' + ((e && e.message) || 'no answer') + '). Try again in a bit.', 4500);
         if (job.codeOnly) setTimeout(function () { delete autoAsked[job.id + 'plane']; updateAutoNames(); }, 60000);   // v86: servers busy: ask again in a minute
       })
       .then(function () { setTimeout(function () { realBusy = false; pumpReal(); }, 700); });
+  }
+  /* v143: a real stop that another of your stations already is (it has that name and stands closer to it than this one) is not used again:
+     the Luas Red stop on Abbey Street was named Marlborough after the Green Line stop 100 m away. Two stops of the same name on either
+     side of a street still each get their own, as each is closest to its own. */
+  function takenNear(st, s) {
+    var ms = S.mScale(st, s.y), near = [];
+    st.stations.forEach(function (o) { if (o !== s && o.name && Math.hypot(o.x - s.x, o.y - s.y) * ms <= 800) near.push(o); });
+    return function (name, lat, lng, d) {
+      var n = name.length > 28 ? name.slice(0, 27) + '…' : name, p = projFn(lat, lng);
+      return near.some(function (o) { return (o.name === name || o.name === n) && Math.hypot(o.x - p.x, o.y - p.y) * ms < d; });
+    };
   }
   /* A stop may move onto the real one only if it stays clear of other stops and keeps the minimum spacing on its lines. */
   function canMoveTo(st, s, p) {
@@ -921,7 +932,7 @@
           var a = e.lat !== undefined ? e.lat : e.center && e.center.lat, b = e.lon !== undefined ? e.lon : e.center && e.center.lon;
           return a !== undefined && Math.hypot((a - g.lat) * 111320, (b - g.lng) * 111320 * cosl) <= rad;
         });
-        var res = applyReal(st, s0, { mode: g.mode, manual: false }, TGOsm.pickStop(g.mode, near, g.lat, g.lng), true);
+        var res = applyReal(st, s0, { mode: g.mode, manual: false }, TGOsm.pickStop(g.mode, near, g.lat, g.lng, takenNear(st, s0)), true);
         if (res.named) realAll.named++; if (res.moved) realAll.moved++;
       });
       relayout(); scheduleSave();
