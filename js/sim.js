@@ -73,7 +73,7 @@
     peakHours: 3,
     operHours: 18,
     transferMin: 5,
-    walkM: 350,          // v67: stops this close count as an interchange: people walk between them
+    walkM: 500,          // v67: stops this close count as an interchange: people walk between them (v143: 500 m, was 350 m)
     walkSpeed: 80,       // metres a minute, about 5 km/h
     waitMin: 4,
     minStationGapM: 40,
