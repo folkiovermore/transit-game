@@ -686,6 +686,25 @@
     return best;
   }
 
+  /* ---------- v144: move a station ----------
+     Station panel > Move, then tap the new spot. Free, up to MOVE_MAX_M away; the station keeps its name, lines and vehicles, and it has to
+     stay clear of other stops and keep each line's minimum stop spacing (as when a stop moves onto the real one). Undo puts it back. */
+  var MOVE_MAX_M = 1000;
+  function moveTap(g, hit) {
+    var s = S.stationMap(state).get(ui.movingStation);
+    if (!s) { ui.movingStation = null; renderBanner(); return; }
+    if (hit && hit.id !== s.id) { toast('Tap an empty spot, not another stop', 2500); return; }
+    var d = Math.hypot(S.wrapDx(g.x - s.x, state.wsz || Infinity), g.y - s.y) * S.mScale(state, s.y);
+    if (hit || d < 5) { toast('Tap where the station should go', 2500); return; }
+    if (d > MOVE_MAX_M) { toast('Too far: a station can move up to ' + MOVE_MAX_M / 1000 + ' km. For further, build a new one.', 3500); return; }
+    var p = { x: s.x + S.wrapDx(g.x - s.x, state.wsz || Infinity), y: g.y };
+    if (!canMoveTo(state, s, p)) { toast('Too close to another stop, or to the next stop on one of its lines', 3500); return; }
+    s.x = p.x; s.y = p.y;
+    ui.movingStation = null; ui.selStation = s.id; ui.sheet = 'station';
+    toast('Moved ' + s.name + ' ' + Math.round(d) + ' m', 2600);
+    renderBanner(); afterChange();
+  }
+
   /* ---------- input ---------- */
   function onTap(cp) {
     if (!state || state.over) return;
@@ -693,6 +712,7 @@
     var g = toGame(cp.x, cp.y), ox = copyAt(g.x);
     OX = ox; g = toGame(cp.x, cp.y); var hit = stationAt(cp); OX = 0;   // v113: a tap on another copy of the world is a tap on the real map
     if (ui.editing) return editTap(g, hit);
+    if (ui.movingStation) return moveTap(g, hit);
     if (ui.branchPick) {   // v85: choosing where a branch leaves the line
       var BL = S.lineById(state, ui.branchPick);
       if (!BL) { ui.branchPick = null; renderBanner(); return; }
@@ -1243,6 +1263,10 @@
       b.className = 'banner';
       b.innerHTML = '<span class="dot" style="background:' + L.color + '"></span><span class="btxt">' + lineName(L) + ' (' + MODES[L.mode].name.toLowerCase() + '). ' + (ui.insertMode ? 'Insert mode: tap the map or an existing station and it joins the nearest part of the line.' : (L.branchOf ? 'Branch: tap the map or a station and it is added after ' + esc(S.stationMap(state).get(L.stations[L.stations.length - 1]).name) + '.' : S.isLoop(L) ? 'This line is a loop. Use Insert a stop, or Open the loop in the line panel.' : 'Tap the map near either end of the line to extend it, or tap an existing station. Tap the stop at the other end to close it into a loop.')) + '</span>' +
         (ui.insertMode ? '' : '<button type="button" class="btn small" data-act="undo">Undo</button>') + '<button type="button" class="btn small primary" data-act="done">Done</button>';
+    } else if (ui.movingStation && state && S.stationMap(state).get(ui.movingStation)) {   // v144: moving a station
+      var MS = S.stationMap(state).get(ui.movingStation);
+      b.className = 'banner';
+      b.innerHTML = '<span class="btxt">Moving <b>' + esc(MS.name) + '</b>: tap its new spot, up to ' + MOVE_MAX_M / 1000 + ' km away. Its lines follow.</span><button type="button" class="btn small" data-act="smovecancel">Cancel</button>';
     } else if (ui.branchPick && state && S.lineById(state, ui.branchPick)) {
       var BLn = S.lineById(state, ui.branchPick);
       b.className = 'banner';
@@ -1497,7 +1521,7 @@
      Undo puts them back and gives the money back (vehicles at full price). Station names found since are kept. */
   var undo = { stack: [], cur: null, mark: 0, redo: [] };   // v130: redo, for an undo pressed by mistake
   function undoSig() {
-    return JSON.stringify([state.stations.map(function (s) { return s.id; }), state.lines.map(function (L) {
+    return JSON.stringify([state.stations.map(function (s) { return s.id + '@' + Math.round(s.x * 10) + ',' + Math.round(s.y * 10); }), state.lines.map(function (L) {   // v144: positions too, so a moved station can be undone
       return [L.id, L.stations, L.flips, L.vehicles, L.tier || 0, L.mode, L.color, L.autoNamed ? '' : (L.name || ''), L.branchOf || 0];
     })]);
   }
@@ -1533,6 +1557,9 @@
       if (JSON.stringify(A.stations) !== JSON.stringify(B.stations)) return 'Reversed or rearranged ' + nm(B);
       if (JSON.stringify(A.flips) !== JSON.stringify(B.flips)) return 'Bend on ' + nm(B);
       if ((A.branchOf || 0) !== (B.branchOf || 0)) return 'Branch change on ' + nm(B);
+    }
+    if (a.stations.length === b.stations.length) {   // v144
+      for (var si = 0; si < a.stations.length; si++) { var sa = a.stations[si], sb = b.stations[si]; if (sa.id === sb.id && (Math.abs(sa.x - sb.x) > 0.05 || Math.abs(sa.y - sb.y) > 0.05)) return 'Moved ' + sb.name; }
     }
     if (a.stations.length < b.stations.length) return 'New station';
     if (a.stations.length > b.stations.length) return 'Removed station';
@@ -1572,7 +1599,7 @@
   function undoAfter() {
     if (ui.selLine && !S.lineById(state, ui.selLine)) { ui.selLine = null; if (ui.sheet === 'line' || ui.sheet === 'branch') ui.sheet = 'none'; }
     if (ui.selStation && !S.stationMap(state).get(ui.selStation)) { ui.selStation = null; if (ui.sheet === 'station') ui.sheet = 'none'; }
-    ui.branchPick = null; ui.trip = null; if (ui.sheet === 'trip') ui.sheet = 'none';
+    ui.branchPick = null; ui.movingStation = null; ui.trip = null; if (ui.sheet === 'trip') ui.sheet = 'none';
     undo.cur = undoSnap(undoSig()); undo.mark = state.balance;
     ui.undoing = true; afterChange(); ui.undoing = false;
     renderDock();
@@ -2372,6 +2399,7 @@
     if (serving.length) h += '<div class="btnrow"><button type="button" class="btn primary" data-act="follow">Follow a passenger</button></div>';
     h += '<div class="btnrow"><button type="button" class="btn' + (serving.length ? '' : ' primary') + '" data-act="linefrom">New line from here</button>' +
       '<button type="button" class="btn" data-act="srename">Rename</button>' +
+      '<button type="button" class="btn" data-act="smove">Move</button>' +
       (state.source === 'osm' ? '<button type="button" class="btn" data-act="realstop">' + (s.real ? 'Look up real stop again' : 'Use the real stop here') + '</button>' : '') +
       (serving.length ? '' : '<button type="button" class="btn danger" data-act="rmstation">Remove station</button>') + '</div>';
     var nearL = landmarksNear(s, 800).slice(0, 4);
@@ -2476,6 +2504,8 @@
       case 'edit': startEditing(ui.selLine); break;
       case 'insert': startEditing(ui.selLine); ui.insertMode = true; renderBanner(); toast('Tap the map: the stop joins the nearest part of the line'); break;
       case 'done': finishEditing(); break;
+      case 'smove': if (ui.selStation) { ui.movingStation = ui.selStation; ui.sheet = 'none'; renderSheet(); renderBanner(); toast('Tap the new spot for the station', 3000); } break;   // v144
+      case 'smovecancel': ui.movingStation = null; ui.sheet = ui.selStation ? 'station' : 'none'; renderSheet(); renderBanner(); break;
       case 'branch': ui.branchPick = ui.selLine; ui.sheet = 'none'; renderSheet(); renderBanner(); toast('Tap the stop where the branch leaves the line', 3500); break;
       case 'branchcancel': ui.branchPick = null; ui.branchAt = null; ui.sheet = ui.selLine ? 'line' : 'none'; renderSheet(); renderBanner(); break;
       case 'branchkeep': {
