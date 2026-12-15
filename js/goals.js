@@ -590,7 +590,7 @@
     walklinks: function (state, m, base) {
       if (m.lines < 3) return null;
       var N = m.walks + (m.walks < 5 ? 1 : 2);
-      return { kind: 'build', title: N + ' walking interchanges', desc: 'Pairs of stops on different lines within 350 m of each other (the dotted white links). ' + m.walks + ' now.', target: N, reward: round5k(base * 1.1) };
+      return { kind: 'build', title: N + ' walking interchanges', desc: 'Pairs of stops on different lines within ' + S.BAL.walkM + ' m of each other (the dotted white links). ' + m.walks + ' now.', target: N, reward: round5k(base * 1.1) };
     },
     upgrade: function (state, m, base) {
       if (!S.TIERS || m.lines < 2) return null;
@@ -1021,6 +1021,7 @@
     G.active.forEach(function (g) {
       if (!MAKERS[g.key]) return;
       if (g.key === 'spot' && g.desc) g.desc = g.desc.replace('within 400 m', 'within 1 km');
+      if (g.key === 'walklinks' && g.desc) g.desc = g.desc.replace('within 350 m', 'within ' + S.BAL.walkM + ' m');   // v143
       if (g.key === 'linelen' && !g.ground) {   // v139: an open line-length goal made from a flight becomes a ground one, same reward and days
         var ng = MAKERS.linelen(state, m, 0); g.title = ng.title; g.desc = ng.desc; g.target = ng.target; g.ground = 1;
       }
@@ -1663,7 +1664,7 @@
       var best = null;
       for (var i = 0; i < st.length; i++) for (var j = i + 1; j < st.length; j++) {
         var a = st[i], b = st[j]; if (ground(a.id) === ground(b.id)) continue;
-        var d = distM(state, a, b); if (d < 350 || d > 15000) continue;
+        var d = distM(state, a, b); if (d < S.BAL.walkM || d > 15000) continue;   // v143: closer than a walk counts as joined anyway
         if (!best || d < best.d) best = { a: a, b: b, d: d };
       }
       if (!best || usedStop(state, best.a.id) || usedStop(state, best.b.id)) return;
