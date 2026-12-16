@@ -2005,6 +2005,20 @@
     return h;
   }
 
+  /* v147: Canary Islands squares used to be asked of the Europe server, which has no data there; when the other servers failed too, its
+     empty answer was kept. Once, squares there that hold no homes and no jobs at all are marked not loaded, so they load again. */
+  function fixCanaryChunks() {
+    if (!state || state.cfix || !state.chunks || state.source !== 'osm') return;
+    state.cfix = 1;
+    var has = {}, n = 0;
+    state.blocks.forEach(function (b) { var ll = map.unproject(L.point(centerPx.x + b.x, centerPx.y + b.y), Z); if (ll.lat > 27.4 && ll.lat < 29.6 && ll.lng > -18.4 && ll.lng < -13.2) has[TGOsm.chunkAt(ll.lat, ll.lng)] = 1; });
+    Object.keys(state.chunks).forEach(function (k) {
+      var b = TGOsm.chunkBox(k);
+      if (b.s >= 27.4 && b.n <= 29.6 && b.w >= -18.4 && b.e <= -13.2 && !has[k]) { delete state.chunks[k]; for (var q = 0; q < 4; q++) delete (state.parts || {})[k + '#' + q]; n++; }
+    });
+    if (n) { scheduleSave(); setTimeout(function () { toast('Reloading ' + n + ' Canary Islands map ' + (n === 1 ? 'area' : 'areas') + ' that came back empty.', 5000); }, 3000); }
+  }
+
   /* ---------- v146: population floor ----------
      Where OpenStreetMap barely draws homes (Mexico City had 186,000 residents within 15 km, Puebla 7,800, Tunis none), towns of 50,000+
      with less than 5% of their real population in the game are topped up to 15% (S.popFloor). Runs when a game opens and when an area
@@ -2663,7 +2677,7 @@
     ui.lastS = 0;
     $('start').className = 'overlay hidden';
     $('over').className = 'overlay hidden';
-    fixWrappedStops(); relayout(); initCalc(); undoReset(); loadPlaces(); updateAutoNames();
+    fixWrappedStops(); fixCanaryChunks(); relayout(); initCalc(); undoReset(); loadPlaces(); updateAutoNames();
     if (state.stats && state.stats.lines && calc.ok) requestStats();   // a loaded game shows its saved numbers at once and the worker refreshes them
     else state.stats = S.computeNetwork(state);
     if (window.TGGoals) { TGGoals.ensure(state); var evs0 = TGGoals.check(state); setTimeout(function () { handleEvents(evs0.filter(function (e) { return e.type === 'ach' || e.type === 'achBulk'; })); }, 1500); }
@@ -2690,20 +2704,24 @@
       { s: 46, n: 51.6, w: 22, e: 33.5 },                                             // Ukraine (west of 33.5° E) and Moldova
       { s: 36, n: 42.1, w: 32, e: 36 }, { s: 37.5, n: 41.2, w: 36, e: 43.3 }, { s: 40.8, n: 42.1, w: 32, e: 41.4 },   // the rest of Turkey (Ankara, Adana, Trabzon)
       { s: 34.5, n: 35.8, w: 32.2, e: 34.7 }, { s: 35.5, n: 36.25, w: 14.0, e: 14.9 }, { s: 34.7, n: 36, w: 23.4, e: 27.4 },   // Cyprus, Malta (v145: with 25 km of sea all round, for Luqa airport's reach), Crete and Karpathos
-      { s: 27.5, n: 29.5, w: -18.3, e: -13.3 }, { s: 32.3, n: 33.2, w: -17.4, e: -16.2 }, { s: 36.8, n: 39.8, w: -31.4, e: -24.9 },   // Canary Islands, Madeira, Azores
-      { s: 76.3, n: 80.9, w: 10, e: 34 }] },   // Svalbard
+      { s: 32.3, n: 33.2, w: -17.4, e: -16.2 }, { s: 36.8, n: 39.8, w: -31.4, e: -24.9 },   // Madeira, Azores (v147: the Canary Islands are on the Africa server, tested)
+      { s: 76.3, n: 80.9, w: 10, e: 34 },   // Svalbard
+      { s: 44.5, n: 70, w: 27.5, e: 44.9 }, { s: 43.4, n: 44.5, w: 38.5, e: 40 }] },   // v147: European Russia west of 45° E (Moscow, St Petersburg, Volgograd, Rostov), tested on the server: it has data up to 45° E; and Sochi, short of Abkhazia
     // v62: the same operator runs one server per continent (Geofabrik extracts). The rectangles are deliberately cautious and stay clear of the borders between extracts.
     { url: 'https://ovp.dresel.systems/api-as/interpreter', boxes: [
       { s: 29.6, n: 33.3, w: 34.2, e: 36.5 },   // Israel and the nearby Levant
       { s: 12, n: 30, w: 44, e: 60 },           // Arabian peninsula and the Gulf
       { s: 8, n: 30, w: 68, e: 92 },            // India and neighbours
       { s: 20, n: 40, w: 100, e: 142 },         // eastern Asia
-      { s: -8, n: 20, w: 96, e: 125 }           // south-east Asia
+      { s: -8, n: 20, w: 96, e: 125 },          // south-east Asia
+      { s: 42.3, n: 43.6, w: 131, e: 140 },     // v147: Vladivostok (China and North Korea next to it are on this server too)
+      { s: 43.6, n: 82, w: 40, e: 180 }         // v147: Russia east of 40° E (Kazan, Samara, Yekaterinburg, Novosibirsk), Kazakhstan, Mongolia; north of Georgia and Azerbaijan
     ] },
     { url: 'https://ovp.dresel.systems/api-na/interpreter', boxes: [{ s: 19, n: 50, w: -125, e: -88 }, { s: 30.5, n: 50, w: -88.5, e: -66 }, { s: 24.5, n: 30.6, w: -83, e: -80 }, { s: 18.6, n: 22.5, w: -160.6, e: -154.6 }, { s: 15.7, n: 19.1, w: -105.6, e: -92.4 }, { s: 18.55, n: 21.7, w: -92.4, e: -86.7 }] },   // v122: also Hawaii; v126: southern Mexico (Córdoba, Oaxaca, Acapulco) and the Yucatán, clear of Guatemala and Belize   // v81: also the Midwest, the east coast and Florida (keeping clear of the Bahamas and Cuba)   // Mexico and the USA
     // v79: Africa, South America and Oceania. Again cautious rectangles that stay clear of other continents (Spain, Sinai, Yemen, Panama, New Guinea).
     { url: 'https://ovp.dresel.systems/api-af/interpreter', boxes: [
       { s: 20, n: 35.6, w: -17.5, e: 11 },      // Morocco, Algeria, Tunisia
+      { s: 27.5, n: 29.5, w: -18.3, e: -13.3 },  // v147: the Canary Islands (this server has them, the Europe one does not)
       { s: 21.5, n: 31.7, w: 24.7, e: 33.5 },   // Egypt west of Sinai
       { s: 11, n: 20, w: -18, e: 37.5 },        // the Sahel and West Africa
       { s: -35, n: 11, w: -18, e: 52 }          // the rest of Africa south of the Horn
