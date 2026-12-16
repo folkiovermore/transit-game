@@ -2005,6 +2005,26 @@
     return h;
   }
 
+  /* ---------- v146: population floor ----------
+     Where OpenStreetMap barely draws homes (Mexico City had 186,000 residents within 15 km, Puebla 7,800, Tunis none), towns of 50,000+
+     with less than 5% of their real population in the game are topped up to 15% (S.popFloor). Runs when a game opens and when an area
+     finishes loading; only the loaded part of a town counts. */
+  var pfPlaces = null;
+  function runPopFloor(opening) {
+    if (!state || state.source !== 'osm' || !pfPlaces || !state.chunks) return;
+    var st = state, loadedKeys = st.chunks, cand = pfPlaces.filter(function (P) {
+      return TGOsm.chunksIn(TGOsm.bboxFor(P.la, P.lo, 20000)).some(function (k) { return loadedKeys[k]; });
+    });
+    if (!cand.length) return;
+    var res = S.popFloor(st, cand, function (x, y) { var ll = map.unproject(L.point(centerPx.x + x, centerPx.y + y), Z); return !!loadedKeys[TGOsm.chunkAt(ll.lat, ll.lng)]; });
+    if (!res.added) return;
+    scheduleSave(); requestStats();
+    if (opening || res.added > 20000) {
+      var top = res.towns.slice().sort(function (a, b) { return b.add - a.add; }).slice(0, 3).map(function (t) { return t.n + ' +' + num(Math.round(t.add)); });
+      toast('Map data is thin in ' + res.towns.length + (res.towns.length === 1 ? ' town' : ' towns') + ': added homes for ' + num(Math.round(res.added)) + ' residents (' + top.join(', ') + ').', 7000);
+    }
+  }
+
   /* ---------- v99: real places (GeoNames, towns of 15,000+) for city requests ---------- */
   var placesRaw = null;
   function loadPlaces() {
@@ -2013,6 +2033,8 @@
       placesRaw = raw;
       var list = raw.map(function (a) { var p = map.project(L.latLng(a[2], a[3]), Z); return { n: a[0], cc: a[1], x: p.x - centerPx.x, y: p.y - centerPx.y, p: a[4], d: a[5] ? 1 : 0, la: a[2] }; });
       TGGoals.setPlaces(list, function (la, lo) { var q = map.project(L.latLng(la, lo), Z); return { x: q.x - centerPx.x, y: q.y - centerPx.y }; });   // v106: projection for capitals not in the list
+      pfPlaces = raw.filter(function (a) { return !a[5] && a[4] >= 50000; }).map(function (a) { var p = map.project(L.latLng(a[2], a[3]), Z); return { n: a[0], cc: a[1], x: p.x - centerPx.x, y: p.y - centerPx.y, p: a[4], la: a[2], lo: a[3] }; });
+      runPopFloor(true);
     };
     if (placesRaw) return use(placesRaw);
     fetch('data/cities.json').then(function (r) { if (!r.ok) throw new Error('no places'); return r.json(); }).then(use).catch(function () { /* requests fall back to homes and jobs */ });
@@ -2996,7 +3018,7 @@
       if (st !== state) return;
       st.chunks[k0] = 1;
       for (var q1 = 0; q1 < 4; q1++) delete st.parts[k0 + '#' + q1];
-      addedAny += 1; finishStats();
+      addedAny += 1; runPopFloor(false); finishStats();
     }).catch(function (e) {
       if (e && e.message === 'skipped') { finishStats(); keys.forEach(function (k) { skippedKeys[k] = true; }); toast('Skipped this area. You can load it later from the Menu.', 3500); return; }
       finishStats();
