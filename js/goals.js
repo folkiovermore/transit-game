@@ -1598,7 +1598,12 @@
           if (joined || dC > 40000) return;
           if (!best || C.stops.length > best.stops.length || (C.stops.length === best.stops.length && dC < bd)) { best = C; bd = dC; }   // the biggest town near it asks
         });
-        if (best && !partOfBigger(state, a, best, gnd, cities)) cand.push({ a: a, C: best, d: bd });
+        if (best && !partOfBigger(state, a, best, gnd, cities)) {
+          // v148: skip it when it already counts as joined the way the request checks it (a ground stop within 1 km of the airport, joined to
+          // the town): the airport stop itself may have only flights, so the check above missed it and Rome Ciampino was asked twice
+          var tmp = { type: 'airport', city: best.key, town: best.town, cc: best.cc, spot: { x: a.x, y: a.y }, r: 1000, airId: a.id };
+          if (!reqProgress(state, tmp).done) cand.push({ a: a, C: best, d: bd });
+        }
       });
       if (!cand.length) return null;
       var pick = pickWeighted(state, cand, function (c) { return Math.sqrt(c.C.stops.length); });
