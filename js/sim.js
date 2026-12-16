@@ -657,6 +657,58 @@
   }
 
   /* ---------- growth and the daily tick ---------- */
+  /* v146: population floor. OpenStreetMap is thin in some countries: neighbourhoods are not drawn as residential land, the only thing
+     that becomes homes (Mexico City had 186,000 residents within 15 km, Puebla 7,800, Tunis none). places: real towns of 50,000+ in
+     loaded areas, {n, cc, x, y, p} in game pixels. A town whose residents within its radius (about 4,000 people per km2, 2 to 20 km)
+     are below low x its real population is topped up to target x it, once: the median town of the 507 on the day-1819 save was at 0.29
+     (France 0.40, Poland 0.46, Mexico 0.04), so low 0.05 only catches massive gaps and target 0.15 leaves them on the low side of normal.
+     The extra residents go to the town's existing blocks, more near the centre; a town with almost no blocks gets new ones on a grid. */
+  var POPFLOOR = { low: 0.05, target: 0.15, density: 4000, minR: 2000, maxR: 20000, spacing: 800, minShare: 0.15 };
+  // loaded(x, y) -> true when the map area at that point is loaded. Only the loaded part of a town is compared with the same share of its
+  // real population (coach stops load only the areas near them), and residents are added only there. A town is checked again when more
+  // of it loads; one that was topped up is then above low, so nothing is added twice.
+  function popFloor(state, places, loaded, opt) {
+    opt = opt || {};
+    var low = opt.low || POPFLOOR.low, target = opt.target || POPFLOOR.target, done = state.pfDone || (state.pfDone = {});
+    var out = { added: 0, newBlocks: 0, towns: [] };
+    var cell = 2000 / mScale(state, 0), grid = new Map();
+    function gk(x, y) { return Math.floor(x / cell) + ',' + Math.floor(y / cell); }
+    function addToGrid(b) { var k = gk(b.x, b.y), l = grid.get(k); if (!l) grid.set(k, l = []); l.push(b); }
+    state.blocks.forEach(addToGrid);
+    places.slice().sort(function (a, b) { return b.p - a.p; }).forEach(function (P) {
+      var key = P.cc + '|' + P.n + '|' + Math.round(P.x) + ',' + Math.round(P.y);
+      if (done[key]) return;
+      var ms = mScale(state, P.y), rM = Math.max(POPFLOOR.minR, Math.min(POPFLOOR.maxR, Math.sqrt(P.p / (Math.PI * POPFLOOR.density)) * 1000)), r = rM / ms;
+      var step = POPFLOOR.spacing / ms, pts = [], inPts = 0;   // the town's circle on an 800 m grid: which part of it is loaded
+      for (var gx = -r; gx <= r + 1e-9; gx += step) for (var gy = -r; gy <= r + 1e-9; gy += step) {
+        var dd = Math.hypot(gx, gy); if (dd > r) continue;
+        inPts++; if (loaded(P.x + gx, P.y + gy)) pts.push({ x: P.x + gx, y: P.y + gy, d: dd });
+      }
+      var share = inPts ? pts.length / inPts : 0;
+      if (share < POPFLOOR.minShare) return;
+      if (share >= 0.999) done[key] = 1;   // all of it is loaded: no need to look again
+      var near = [], have = 0, span = Math.ceil(r / cell) + 1, c0x = Math.floor(P.x / cell), c0y = Math.floor(P.y / cell);
+      for (var i = -span; i <= span; i++) for (var j = -span; j <= span; j++) {
+        var l = grid.get((c0x + i) + ',' + (c0y + j)); if (!l) continue;
+        l.forEach(function (b) { var d = Math.hypot(wrapDx(b.x - P.x, state.wsz), b.y - P.y); if (d <= r) { near.push({ b: b, d: d }); have += b.pop; } });
+      }
+      var real = P.p * share;
+      if (have >= low * real) return;
+      var add = target * real - have; if (add <= 0) return;
+      if (near.length < 8 * share) {   // next to no data here: new blocks on the loaded part of the grid, denser towards the middle
+        pts.forEach(function (q) { var nb = { x: q.x, y: q.y, pop: 0, jobs: 0 }; state.blocks.push(nb); addToGrid(nb); near.push({ b: nb, d: q.d, fresh: true }); out.newBlocks++; });
+      }
+      var wsum = 0; near.forEach(function (o) { o.w = (o.b.pop + 0.3 * o.b.jobs + 50) * (1 - 0.7 * o.d / r); wsum += o.w; });
+      if (!(wsum > 0)) return;
+      near.forEach(function (o) {
+        var a = add * o.w / wsum; o.b.pop += a;
+        if (o.fresh) { o.b.cap = o.b.pop * BAL.growthCap; o.b.jcap = 0; }
+        else if (o.b.cap > 0) o.b.cap += a * BAL.growthCap;
+      });
+      out.added += add; out.towns.push({ n: P.n, cc: P.cc, p: P.p, share: share, had: have, add: add });
+    });
+    return out;
+  }
   function grow(state, srv) {   // v127: srv = which blocks have a stop in reach, from the last calculation (blocks added since are checked here)
     var r = rng(state);
     var reach = reachList(state);
@@ -1230,7 +1282,7 @@
     undoLastStop: undoLastStop, insertStopInLine: insertStopInLine, removeStopFromLine: removeStopFromLine, setVehicles: setVehicles, setVehicleCount: setVehicleCount, deleteLine: deleteLine, reverseLine: reverseLine,
     toggleFlip: toggleFlip, lineById: lineById, stationMap: stationMap, edgeLenPx: edgeLenPx, edgeLenFor: edgeLenFor,
     TIERS: TIERS, tierOf: tierOf, baseTier: baseTier, vehCap: vehCap, vehPrice: vehPrice, vehDay: vehDay, setTier: setTier, tierSwitchCost: tierSwitchCost,
-    createBranch: createBranch, samplePassenger: samplePassenger, networkTimes: networkTimes, sharedWithParent: sharedWithParent, fixLineColor: fixLineColor, isLoop: isLoop, stopCount: stopCount, openLoop: openLoop, walkLinks: walkLinks,
+    createBranch: createBranch, popFloor: popFloor, POPFLOOR: POPFLOOR, samplePassenger: samplePassenger, networkTimes: networkTimes, sharedWithParent: sharedWithParent, fixLineColor: fixLineColor, isLoop: isLoop, stopCount: stopCount, openLoop: openLoop, walkLinks: walkLinks,
     lineLenPx: lineLenPx, roundTripHours: roundTripHours, peakCapacity: peakCapacity, stopCost: stopCost,
     fmtMoney: fmtMoney, reachList: reachList, nearestReach: nearestReach, setHooks: function (h) { HOOKS = h || {}; }, getFx: getFx
   };
