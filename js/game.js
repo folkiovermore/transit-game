@@ -2667,7 +2667,7 @@
       { s: 55.7, n: 59.7, w: 24, e: 27.5 }, { s: 51.2, n: 55.7, w: 24, e: 30.5 },      // Estonia, Latvia, Lithuania, Belarus
       { s: 46, n: 51.6, w: 22, e: 33.5 },                                             // Ukraine (west of 33.5° E) and Moldova
       { s: 36, n: 42.1, w: 32, e: 36 }, { s: 37.5, n: 41.2, w: 36, e: 43.3 }, { s: 40.8, n: 42.1, w: 32, e: 41.4 },   // the rest of Turkey (Ankara, Adana, Trabzon)
-      { s: 34.5, n: 35.8, w: 32.2, e: 34.7 }, { s: 35.7, n: 36.1, w: 14.1, e: 14.7 }, { s: 34.7, n: 36, w: 23.4, e: 27.4 },   // Cyprus, Malta, Crete and Karpathos
+      { s: 34.5, n: 35.8, w: 32.2, e: 34.7 }, { s: 35.5, n: 36.25, w: 14.0, e: 14.9 }, { s: 34.7, n: 36, w: 23.4, e: 27.4 },   // Cyprus, Malta (v145: with 25 km of sea all round, for Luqa airport's reach), Crete and Karpathos
       { s: 27.5, n: 29.5, w: -18.3, e: -13.3 }, { s: 32.3, n: 33.2, w: -17.4, e: -16.2 }, { s: 36.8, n: 39.8, w: -31.4, e: -24.9 },   // Canary Islands, Madeira, Azores
       { s: 76.3, n: 80.9, w: 10, e: 34 }] },   // Svalbard
     // v62: the same operator runs one server per continent (Geofabrik extracts). The rectangles are deliberately cautious and stay clear of the borders between extracts.
@@ -2691,7 +2691,8 @@
   ];
   function serversFor(b) {
     if (!b) return OVERPASS.filter(function (x) { return !x.boxes; });
-    return OVERPASS.filter(function (x) { return !x.boxes || x.boxes.some(function (r) { return b.s >= r.s && b.n <= r.n && b.w >= r.w && b.e <= r.e; }); });
+    var E = 1e-6;   // v145: a square ending at 14.7 works out as 14.700000000000001, which used to count as outside a box ending at 14.7
+    return OVERPASS.filter(function (x) { return !x.boxes || x.boxes.some(function (r) { return b.s >= r.s - E && b.n <= r.n + E && b.w >= r.w - E && b.e <= r.e + E; }); });
   }
   var lastLoadError = '';
   var coolUntil = 0, coolStep = 0;   // when every server fails to answer, pause for a while instead of hammering them (45 s, then 90 s, up to 3 min)
