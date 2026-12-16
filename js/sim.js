@@ -6,16 +6,18 @@
   var MODES = {
     bus:   { name: 'Bus',   speed: 20, cap: 80,  trackKm: 80000,   platform: 8000,   vehicle: 120000,  vehicleDay: 250,  maintKmDay: 15,  minSpacingM: 40,   dwellMin: 0.6, catchM: 550, unlockPax: 0 },
     tram:  { name: 'Tram',  speed: 30, cap: 200, trackKm: 600000,  platform: 60000,  vehicle: 700000,  vehicleDay: 600,  maintKmDay: 120, minSpacingM: 100,  dwellMin: 0.8, catchM: 700, unlockPax: 15000 },
-    rail:  { name: 'Rail',  speed: 80, cap: 600, trackKm: 1500000, platform: 250000, vehicle: 1800000, vehicleDay: 1400, maintKmDay: 300, minSpacingM: 400, dwellMin: 1.5, catchM: 1500, unlockPax: 100000 },
+    rail:  { name: 'Rail',  speed: 80, cap: 600, trackKm: 1500000, platform: 250000, vehicle: 1800000, vehicleDay: 1400, maintKmDay: 300, minSpacingM: 400, dwellMin: 1.5, catchM: 2500, unlockPax: 100000 },
     metro: { name: 'Metro', speed: 55, cap: 800, trackKm: 3500000, platform: 500000, vehicle: 2500000, vehicleDay: 1800, maintKmDay: 500, minSpacingM: 300,  dwellMin: 1.0, catchM: 900, unlockPax: 300000 }
   };
   MODES.rail.name = 'Commuter rail';
+  // v149: people get to rail stations by bike, car or feeder bus, not only on foot: reach 2.5 km for commuter rail (was 1.5), 5 km for
+  // intercity (was 2.5) and 8 km for high-speed rail (was 3). On the day-1819 save riders went from 5.17M to 7.12M and profit from €505M to €586M a day.
   MODES.lightrail = { name: 'Light rail', speed: 40, cap: 400, trackKm: 1100000, platform: 150000, vehicle: 1400000, vehicleDay: 800, maintKmDay: 180, minSpacingM: 300, dwellMin: 0.9, catchM: 800, unlockPax: 50000 };
-  MODES.intercity = { name: 'Intercity rail', speed: 160, cap: 700, trackKm: 1200000, platform: 800000, vehicle: 4000000, vehicleDay: 2500, maintKmDay: 100, minSpacingM: 8000, dwellMin: 4, catchM: 2500, unlockPax: 1500000 };
+  MODES.intercity = { name: 'Intercity rail', speed: 160, cap: 700, trackKm: 1200000, platform: 800000, vehicle: 4000000, vehicleDay: 2500, maintKmDay: 100, minSpacingM: 8000, dwellMin: 4, catchM: 5000, unlockPax: 1500000 };
   MODES.ferry = { name: 'Ferry', speed: 25, cap: 300, trackKm: 150000, platform: 300000, vehicle: 1500000, vehicleDay: 700, maintKmDay: 20, minSpacingM: 500, dwellMin: 3, catchM: 4000, unlockPax: 40000 };
   MODES.coach = { name: 'Coach', speed: 70, cap: 50, trackKm: 120000, platform: 40000, vehicle: 260000, vehicleDay: 420, maintKmDay: 25, minSpacingM: 5000, dwellMin: 6, catchM: 1500, unlockPax: 75000 };
   // v93: high-speed rail (AVE, TGV, ICE, Eurostar): faster than intercity, stations far apart, dear to build
-  MODES.hsr = { name: 'High-speed rail', speed: 250, cap: 420, trackKm: 2600000, platform: 1500000, vehicle: 8000000, vehicleDay: 4500, maintKmDay: 220, minSpacingM: 20000, dwellMin: 3, catchM: 3000, unlockPax: 2000000 };
+  MODES.hsr = { name: 'High-speed rail', speed: 250, cap: 420, trackKm: 2600000, platform: 1500000, vehicle: 8000000, vehicleDay: 4500, maintKmDay: 220, minSpacingM: 20000, dwellMin: 3, catchM: 8000, unlockPax: 2000000 };
   MODES.plane = { boardMin: 60, name: 'Plane', speed: 850, cap: 180, trackKm: 3000, platform: 20000000, platDay: 15000, vehicle: 15000000, vehicleDay: 60000, fareMult: 0.2, maintKmDay: 0, minSpacingM: 150000, dwellMin: 35, catchM: 25000, unlockPax: 3000000, straight: true };
   MODES.bus.vlen = 1.7; MODES.coach.vlen = 2.4; MODES.plane.vlen = 3.4; MODES.tram.vlen = 2.2; MODES.lightrail.vlen = 2.6; MODES.metro.vlen = 2.8; MODES.rail.vlen = 3.2; MODES.intercity.vlen = 3.6; MODES.hsr.vlen = 3.9; MODES.ferry.vlen = 2.4;
   /* v68: vehicle types. A whole line uses one type. k scales the vehicle price and its daily cost; len scales the drawing.
