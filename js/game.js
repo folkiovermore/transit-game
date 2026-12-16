@@ -2712,7 +2712,7 @@
       { s: 29.6, n: 33.3, w: 34.2, e: 36.5 },   // Israel and the nearby Levant
       { s: 12, n: 30, w: 44, e: 60 },           // Arabian peninsula and the Gulf
       { s: 8, n: 30, w: 68, e: 92 },            // India and neighbours
-      { s: 20, n: 40, w: 100, e: 142 },         // eastern Asia
+      { s: 20, n: 43.6, w: 100, e: 146 },       // eastern Asia (v151: up to 43.6° N, where the box below starts: Beijing's north and its airport, Shenyang, Sapporo were outside)
       { s: -8, n: 20, w: 96, e: 125 },          // south-east Asia
       { s: 42.3, n: 43.6, w: 131, e: 140 },     // v147: Vladivostok (China and North Korea next to it are on this server too)
       { s: 43.6, n: 82, w: 40, e: 180 }         // v147: Russia east of 40° E (Kazan, Samara, Yekaterinburg, Novosibirsk), Kazakhstan, Mongolia; north of Georgia and Azerbaijan
