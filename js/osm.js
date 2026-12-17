@@ -34,10 +34,13 @@
     var p = key.split(':'), row = +p[0], col = +p[1], step = rowLngStep(row);
     return { s: row * CFG.chunkDeg, n: (row + 1) * CFG.chunkDeg, w: col * step, e: (col + 1) * step };
   }
-  /* All chunks that touch a lat/lng box. */
-  function chunksIn(box) {
+  /* All chunks that touch a lat/lng box. v152: max, if given, stops early and returns null once there would be more than that many
+     (zoomed out to the whole world the view holds millions, and the map only wanted to know there were more than 40). */
+  function chunksIn(box, max) {
     var out = [], r0 = Math.floor(box.s / CFG.chunkDeg), r1 = Math.floor(box.n / CFG.chunkDeg);
+    if (max !== undefined && r1 - r0 + 1 > max) return null;
     for (var r = r0; r <= r1; r++) {
+      if (max !== undefined) { var st0 = rowLngStep(r); if (out.length + Math.floor(box.e / st0) - Math.floor(box.w / st0) + 1 > max) return null; }
       var step = rowLngStep(r), c0 = Math.floor(box.w / step), c1 = Math.floor(box.e / step);
       for (var c = c0; c <= c1; c++) out.push(r + ':' + c);
     }

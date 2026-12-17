@@ -368,6 +368,22 @@
     return out;
   }
 
+  /* v152: the same, with the running distances worked out once per line (cum, from cumLengths): a binary search instead of walking the
+     line from its start for every vehicle on every frame. */
+  function cumLengths(pts) {
+    var c = new Float64Array(pts.length); c[0] = 0;
+    for (var i = 1; i < pts.length; i++) c[i] = c[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    return c;
+  }
+  function pointAlongCum(pts, cum, d) {
+    var n = pts.length; if (n === 1) return { x: pts[0].x, y: pts[0].y, ang: 0 };
+    var lo = 0, hi = n - 1;
+    if (d <= 0) hi = 1; else if (d >= cum[n - 1]) lo = n - 2;
+    else { while (hi - lo > 1) { var mid = (lo + hi) >> 1; if (cum[mid] <= d) lo = mid; else hi = mid; } }
+    var i = Math.min(lo, n - 2), l = cum[i + 1] - cum[i], t = l > 0 ? Math.max(0, Math.min(1, (d - cum[i]) / l)) : 0;
+    return { x: pts[i].x + (pts[i + 1].x - pts[i].x) * t, y: pts[i].y + (pts[i + 1].y - pts[i].y) * t, ang: Math.atan2(pts[i + 1].y - pts[i].y, pts[i + 1].x - pts[i].x) };
+  }
+
   /* Point at distance d along a polyline, plus its heading. */
   function pointAlong(pts, d) {
     if (pts.length === 1) return { x: pts[0].x, y: pts[0].y, ang: 0 };
@@ -405,7 +421,7 @@
     buildSegments: buildSegments,
     layoutLines: layoutLines,
     pathLength: pathLength,
-    pointAlong: pointAlong,
+    pointAlong: pointAlong, cumLengths: cumLengths, pointAlongCum: pointAlongCum,
     distToPath: distToPath,
     unit: unit, _bundleSides: bundleSides
   };

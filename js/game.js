@@ -195,8 +195,8 @@
     if (state.source !== 'osm' || !state.wsz || !window.TGOsm || !centerPx) return;
     var tl = map.unproject(L.point(centerPx.x + V.cx - OX - V.w / 2 / V.s, centerPx.y + V.cy - V.h / 2 / V.s), Z);   // v113: this copy's part of the view
     var br = map.unproject(L.point(centerPx.x + V.cx - OX + V.w / 2 / V.s, centerPx.y + V.cy + V.h / 2 / V.s), Z);
-    var keys = TGOsm.chunksIn({ s: br.lat, n: tl.lat, w: Math.max(-180, tl.lng), e: Math.min(180, br.lng) });
-    if (keys.length > 40) return;
+    var keys = TGOsm.chunksIn({ s: br.lat, n: tl.lat, w: Math.max(-180, tl.lng), e: Math.min(180, br.lng) }, 40);
+    if (!keys) return;   // v152: more than 40 on screen: nothing is drawn, and the list is not built (it was, every frame)
     ctx.save();
     ctx.font = '600 13px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     keys.forEach(function (k) {
@@ -410,22 +410,32 @@
       var loop = S.isLoop(L);
       var load = state.stats && state.stats.lines[L.id] ? Math.min(1, state.stats.lines[L.id].load) : 0;
       if (!ui.view.vehicles || !lineShown(L)) return;
-      var nDraw = Math.min(L.vehicles, V.s < 0.05 ? 15 : V.s < 0.2 ? 30 : 60);   // v114: fewer when zoomed far out, where they are specks   // big fleets are drawn as at most 60 vehicles per line, evenly spread, to keep the map smooth
+      var nDraw = Math.min(L.vehicles, V.s < 0.05 ? 15 : V.s < 0.2 ? 30 : 60), simple = V.s < FAR_S, sx = [];   // v114: fewer when zoomed far out, where they are specks   // big fleets are drawn as at most 60 vehicles per line, evenly spread, to keep the map smooth
       for (var i = 0; i < nDraw; i++) {
         var ph = ((g.t + i / nDraw) % 1 + 1) % 1, u, back;
         if (loop) { var p2 = (ph * 2) % 1; back = i % 2 === 1; u = back ? 1 - p2 : p2; }   // loops: vehicles go round, half of them each way
         else { back = ph >= 0.5; u = ph < 0.5 ? ph * 2 : 2 - ph * 2; }
-        var pt = R.pointAlong(g.path, u * g.len);
+        if (g.cumFor !== g.path) { g.cum = R.cumLengths(g.path); g.cumFor = g.path; }
+        var pt = R.pointAlongCum(g.path, g.cum, u * g.len);
         var p = toScreen(pt);
         if (p.x < -60 || p.y < -60 || p.x > V.w + 60 || p.y > V.h + 60) continue;   // v114: off screen, nothing to draw
         var ang = pt.ang + (back ? Math.PI : 0);
         var len = lw * (m.vlen || 2.8) * (S.tierOf(L).len || 1), wid = lw * 1.3;
+        if (simple) { var sl = Math.min(len, lw * 3) * 0.35, hx = Math.cos(ang) * sl, hy = Math.sin(ang) * sl; sx.push(p.x - hx, p.y - hy, p.x + hx, p.y + hy); continue; }
         ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(ang);
         drawVehicleShape(L.mode, len, wid, L.color, load);
         ctx.restore();
       }
+      if (sx.length) {   // v152: zoomed far out a vehicle is a speck: all of a line's are one short dash each, drawn together (was thousands of shapes a frame)
+        ctx.lineCap = 'round'; ctx.beginPath();
+        for (var k = 0; k < sx.length; k += 4) { ctx.moveTo(sx[k], sx[k + 1]); ctx.lineTo(sx[k + 2], sx[k + 3]); }
+        ctx.strokeStyle = '#17181a'; ctx.lineWidth = lw * 0.8 + 2; ctx.stroke();
+        ctx.strokeStyle = '#F2F2F2'; ctx.lineWidth = lw * 0.8; ctx.stroke();
+        ctx.lineCap = 'butt';
+      }
     });
   }
+  var FAR_S = 0.04;   // v152: below this scale (about zoom 9) vehicles and stations are drawn the simple way
 
   /* One shape per mode, drawn top-down with the front pointing right (+x).
    * The coloured fill gets stronger the fuller the vehicle is. */
@@ -579,12 +589,19 @@
     var showNames = ui.view.names && V.s >= 0.9, vis = shownStations();
     var editEnds = null, eL = ui.editing ? S.lineById(state, ui.editing) : null;
     if (eL && eL.stations.length && !S.isLoop(eL)) editEnds = { color: eL.color, ids: [eL.stations[0], eL.stations[eL.stations.length - 1]] };
+    var far = V.s < FAR_S, fp = far ? [[], [], [], []] : null;   // v152: zoomed far out, all the stations are drawn together (three kinds) and the waiting dots are left out
     state.stations.forEach(function (s) {
       var p = toScreen(s);
       if (p.x < -40 || p.y < -40 || p.x > V.w + 40 || p.y > V.h + 40) return;
       if (!stationVisible(vis, s.id)) return;
       var n = perStation.get(s.id) || 0;
       var r = n > 1 ? r0 * 1.35 : r0;
+      if (far && ui.selStation !== s.id && !(editEnds && editEnds.ids.indexOf(s.id) >= 0)) {
+        fp[n > 1 ? 0 : n ? 1 : 2].push(p.x, p.y, r);
+        var w0 = ui.view.waiting && state.stats && state.stats.waiting[s.id];
+        if (w0) { var pp = Math.min(8, Math.ceil(w0 / 30)); for (var q = 0; q < pp; q++) { var aq = -Math.PI / 2 + (q - (pp - 1) / 2) * 0.5; fp[3].push(p.x + Math.cos(aq) * (r + 7), p.y + Math.sin(aq) * (r + 7)); } }
+        return;
+      }
       if (ui.selStation === s.id) {
         ctx.beginPath(); ctx.arc(p.x, p.y, r + 9, 0, 6.283);
         ctx.fillStyle = 'rgba(255,255,255,0.16)'; ctx.fill();
@@ -616,6 +633,17 @@
         ctx.fillStyle = '#E9E9E9'; ctx.fillText(s.name, p.x + r + 7, p.y + 1);
       }
     });
+    if (far) [[0, 4.5, '#F2F2F2'], [1, 3.5, '#F2F2F2'], [2, 3.5, '#8a8f95']].forEach(function (k) {
+      var a = fp[k[0]]; if (!a.length) return;
+      ctx.beginPath();
+      for (var i = 0; i < a.length; i += 3) { ctx.moveTo(a[i] + a[i + 2], a[i + 1]); ctx.arc(a[i], a[i + 1], a[i + 2], 0, 6.283); }
+      ctx.fillStyle = '#1b1d1f'; ctx.fill(); ctx.lineWidth = k[1]; ctx.strokeStyle = k[2]; ctx.stroke();
+    });
+    if (far && fp[3].length) {   // the waiting dots, all in one go
+      ctx.beginPath();
+      for (var j = 0; j < fp[3].length; j += 2) { ctx.moveTo(fp[3][j] + 2.6, fp[3][j + 1]); ctx.arc(fp[3][j], fp[3][j + 1], 2.6, 0, 6.283); }
+      ctx.fillStyle = '#F28A1E'; ctx.fill();
+    }
   }
 
   function draw(dt) {
@@ -1028,6 +1056,15 @@
     return (state.landmarks || []).map(function (l) { return { l: l, d: Math.hypot(l.x - s.x, l.y - s.y) * ms }; })
       .filter(function (o) { return o.d <= maxM; }).sort(function (a, b) { return a.d - b.d; });
   }
+  var emojiCache = {};
+  function emojiSprite(icon, size) {
+    var k = icon + size + '@' + dpr; if (emojiCache[k]) return emojiCache[k];
+    var c = document.createElement('canvas'), w = Math.ceil(size * 1.6);
+    c.width = c.height = Math.ceil(w * dpr);
+    var g = c.getContext('2d'); g.scale(dpr, dpr); g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = size + 'px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif'; g.fillText(icon, w / 2, w / 2);
+    return (emojiCache[k] = c);
+  }
   function drawLandmarks() {
     if (!ui.view.landmarks || !state.landmarks || !state.landmarks.length || V.s < 0.45) return;
     var big = V.s >= 0.9;
@@ -1037,8 +1074,8 @@
       if (!big && def.w === 0) return;   // universities and hospitals only when zoomed in
       var p = toScreen(l);
       if (p.x < -40 || p.x > V.w + 40 || p.y < -30 || p.y > V.h + 30) return;
-      ctx.globalAlpha = 0.95; ctx.font = (big ? 18 : 14) + 'px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
-      ctx.fillText(def.icon, p.x, p.y);
+      var spr = emojiSprite(def.icon, big ? 18 : 14);   // v152: drawn once into a small picture and reused (emoji text is slow to paint)
+      ctx.globalAlpha = 0.95; ctx.drawImage(spr, p.x - spr.width / (2 * dpr), p.y - spr.height / (2 * dpr), spr.width / dpr, spr.height / dpr);
       if (V.s >= 1.3 || (big && def.w >= 200)) {
         ctx.font = '600 11px system-ui, sans-serif'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.fillStyle = '#F4E3B2';
         var nm = l.name.length > 26 ? l.name.slice(0, 25) + '…' : l.name;
@@ -2598,12 +2635,40 @@
   function save() {
     if (!state) return Promise.resolve();
     lastSaveAt = Date.now(); if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
-    var raw;
-    try {
-      var c = map.getCenter();
-      raw = JSON.stringify(packData({ state: state, view: { lat: c.lat, lng: c.lng, zoom: map.getZoom() }, dayProg: ui.dayProg, savedAt: Date.now() }));
-    } catch (e) { return Promise.resolve(); }
-    var day = state.day, p = Store.put('main', raw).then(function (ok) {
+    var c = map.getCenter(), data = { state: state, view: { lat: c.lat, lng: c.lng, zoom: map.getZoom() }, dayProg: ui.dayProg, savedAt: Date.now() }, day = state.day;
+    return packRaw(data).then(function (raw) { if (raw) return storeRaw(raw, day); }, function () { /* could not pack: try again at the next save */ });
+  }
+  /* v152: the save text is built in js/saveworker.js, so the map does not freeze for half a second at every save of a big world.
+     If the worker cannot be used, it is built here as before. */
+  var packW = { w: null, ok: true, seq: 0, wait: {} };
+  function packRaw(data) {
+    if (packW.ok && !packW.w) {
+      try {
+        packW.w = new Worker('js/saveworker.js');
+        packW.w.onmessage = function (ev) { var d = ev.data, cb = packW.wait[d.seq]; delete packW.wait[d.seq]; if (cb) cb(d); };
+        packW.w.onerror = function () { packW.ok = false; packW.w = null; var w = packW.wait; packW.wait = {}; Object.keys(w).forEach(function (k) { w[k]({ error: 'worker failed' }); }); };
+      } catch (e) { packW.ok = false; packW.w = null; }
+    }
+    function here() { try { return Promise.resolve(JSON.stringify(packData(data))); } catch (e) { return Promise.reject(e); } }
+    if (!packW.ok || !packW.w) return here();
+    var st = data.state, n = st.blocks.length, a = new Float64Array(n * 6), lm = [], ps = {}, k;
+    for (var i = 0; i < n; i++) {
+      var b = st.blocks[i], o = i * 6;
+      a[o] = b.x; a[o + 1] = b.y; a[o + 2] = b.pop; a[o + 3] = b.jobs;
+      a[o + 4] = b.cap === undefined ? NaN : +b.cap; a[o + 5] = b.jcap === undefined ? NaN : +b.jcap;
+      if (b.lm) lm.push(i, b.lm);
+    }
+    for (k in st) if (k !== 'blocks' && k !== 'landmarks') ps[k] = st[k];
+    var head = {}; for (k in data) if (k !== 'state') head[k] = data[k]; head.state = ps;
+    var seq = ++packW.seq;
+    return new Promise(function (resolve) {
+      packW.wait[seq] = function (d) { if (d.error) here().then(resolve, function () { resolve(null); }); else resolve(d.raw); };
+      try { packW.w.postMessage({ seq: seq, head: head, blocks: a, lm: lm, landmarks: st.landmarks || null }, [a.buffer]); }
+      catch (e) { delete packW.wait[seq]; packW.ok = false; here().then(resolve, function () { resolve(null); }); }
+    });
+  }
+  function storeRaw(raw, day) {
+    var p = Store.put('main', raw).then(function (ok) {
       if (ok) { ui.lastSaved = Date.now(); saveFailed = false; if (ui.sheet === 'save') renderSheet(); }
       else if (!saveFailed) {
         saveFailed = true;
