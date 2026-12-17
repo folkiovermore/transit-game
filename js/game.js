@@ -2826,6 +2826,16 @@
       { s: 11, n: 20, w: -18, e: 37.5 },        // the Sahel and West Africa
       { s: -35, n: 11, w: -18, e: 52 }          // the rest of Africa south of the Horn
     ] },
+    // v156: Central America and the Caribbean (tested on the server: Nassau, Havana, Kingston, Santo Domingo, Port-au-Prince, San Juan, Belize,
+    // Guatemala City, San José, Panama City; Cancún is on the North America one). Kept clear of Mexico, Florida and Colombia. Its "nothing here"
+    // is not taken at once (no trustEmpty): the boxes take in some sea and small islands that may belong to other servers.
+    { url: 'https://ovp.dresel.systems/api-ca/interpreter', boxes: [
+      { s: 20.9, n: 27.3, w: -79.4, e: -72.6 },   // the Bahamas (Nassau, Freeport, Bimini) and eastern Cuba
+      { s: 19.8, n: 23.3, w: -85, e: -72.6 },     // Cuba (Havana)
+      { s: 17.5, n: 20.2, w: -78.5, e: -65.2 },   // Jamaica, Haiti, the Dominican Republic, Puerto Rico
+      { s: 7, n: 13.9, w: -92.3, e: -77.4 },      // El Salvador, Honduras, Nicaragua, Costa Rica, Panama, the Guatemalan coast
+      { s: 13.9, n: 15.9, w: -91.5, e: -83 }, { s: 15.9, n: 17.8, w: -91.4, e: -83 }, { s: 17.8, n: 18.1, w: -89.15, e: -87.4 }   // Guatemala, Belize
+    ] },
     { url: 'https://ovp.dresel.systems/api-sa/interpreter', trustEmpty: true, boxes: [{ s: -56, n: 7, w: -82, e: -34 }, { s: 7, n: 12.5, w: -76.5, e: -59 }] },
     { url: 'https://ovp.dresel.systems/api-oc/interpreter', trustEmpty: true, boxes: [{ s: -44, n: -11, w: 112, e: 154 }, { s: -48, n: -34, w: 166, e: 179 }] }
   ];
