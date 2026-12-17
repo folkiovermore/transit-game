@@ -683,6 +683,7 @@
 
   function resizeCanvas() {
     dpr = window.devicePixelRatio || 1;
+    if (ui.view.smooth) dpr = Math.min(dpr, 1);   // v155: "Smooth" draws the map at normal resolution on sharp (Retina) screens: a quarter of the pixels to fill
     var sz = map.getSize();
     canvas.width = Math.round(sz.x * dpr); canvas.height = Math.round(sz.y * dpr);
     canvas.style.width = sz.x + 'px'; canvas.style.height = sz.y + 'px';
@@ -1828,6 +1829,8 @@
       toggleRow('vehicles', 'Vehicles', 'The moving buses, trains and so on', v.vehicles) +
       toggleRow('markers', 'Goals and events', 'Gold goal rings, green rush rings, closures', v.markers) +
       toggleRow('landmarks', 'Landmarks', 'Stadiums, sights, museums, universities, hospitals', v.landmarks) +
+      '</div><div class="muted small"><b>Drawing</b></div><div class="togglelist">' +
+      toggleRow('smooth', 'Smooth (lower resolution)', (window.devicePixelRatio || 1) > 1 ? 'Your screen is sharp (Retina): the map is drawn at ' + (window.devicePixelRatio || 1) + 'x. On, it is drawn at 1x: a little softer, much less work, smoother on laptops' : 'Your screen is already drawn at 1x, so this changes nothing here', !!v.smooth) +
       '</div><div class="muted small"><b>Building</b></div><div class="togglelist">' +
       toggleRow('snap', 'Use real stops', 'A new stop moves onto the nearest real station or stop and takes its name', v.snap) +
       '</div>' + (state.source === 'osm' ? (realAll ? '<div class="muted small">Real stops for all stops: ' + realAll.done + ' of ' + realAll.total + ' areas done, ' + realAll.named + ' renamed, ' + realAll.moved + ' moved…</div>'
@@ -2279,12 +2282,13 @@
       var o = JSON.parse(window.localStorage.getItem(VIEW_KEY) || 'null');
       if (!o) return;
       ['waiting', 'names', 'vehicles', 'markers', 'chunks', 'landmarks', 'snap'].forEach(function (k) { if (o[k] === false) ui.view[k] = false; });
+      if (o.smooth === true) ui.view.smooth = true;   // v155
       if (o.hide && typeof o.hide === 'object') ui.view.hide = o.hide;
       if (o.demand === false) ui.showDemand = false;
     } catch (e) { /* ignore */ }
   }
   function saveView() {
-    try { window.localStorage.setItem(VIEW_KEY, JSON.stringify({ waiting: ui.view.waiting, names: ui.view.names, vehicles: ui.view.vehicles, markers: ui.view.markers, chunks: ui.view.chunks, landmarks: ui.view.landmarks, snap: ui.view.snap, hide: ui.view.hide, demand: ui.showDemand })); } catch (e) { /* ignore */ }
+    try { window.localStorage.setItem(VIEW_KEY, JSON.stringify({ waiting: ui.view.waiting, names: ui.view.names, vehicles: ui.view.vehicles, markers: ui.view.markers, chunks: ui.view.chunks, landmarks: ui.view.landmarks, snap: ui.view.snap, hide: ui.view.hide, demand: ui.showDemand, smooth: !!ui.view.smooth })); } catch (e) { /* ignore */ }
   }
   function lineShown(L) { return !ui.view.hide[L.mode]; }
   /* A station is hidden only when every line through it is hidden. Stations with no line stay visible. */
@@ -2526,6 +2530,7 @@
         if (key === 'demand') { ui.showDemand = !ui.showDemand; if (ui.showDemand) ui.legendHidden = false; }
         else if (key === 'mode') { var mk = t.getAttribute('data-mode'); if (ui.view.hide[mk]) delete ui.view.hide[mk]; else ui.view.hide[mk] = true; if (ui.selLine && ui.view.hide[(S.lineById(state, ui.selLine) || {}).mode]) ui.selLine = null; }
         else ui.view[key] = !ui.view[key];
+        if (key === 'smooth') resizeCanvas();
         saveView(); renderSheet(); renderDock(); break;
       }
       case 'dosearch': { var sq = $('searchInput'); runSearch(sq ? sq.value : ''); break; }
