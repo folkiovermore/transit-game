@@ -291,16 +291,16 @@
   }
 
   /* ---------- the daily network calculation ---------- */
-  var MIN_OD_TRIPS = 0.01, LONG_CUT = 10, netCache = null;
+  var MIN_OD_TRIPS = 0.01, LONG_CUT = 10, netCache = null, ratioStamp = 0, FULL_EVERY = 5;   // v153: a full calculation at least every 5 days
   function netSig(state, fx, lines, sMap) {   // everything the trips and routes depend on, but not vehicles or vehicle types
-    var parts = [state.day, state.blocks.length, state.wsz, fx.demand, JSON.stringify(fx.spots || []), Object.keys(fx.closed || {}).sort().join(','), Object.keys(fx.strike || {}).sort().join(',')];
+    var parts = [state.blocks.length, state.wsz, JSON.stringify(fx.spots || []), Object.keys(fx.closed || {}).sort().join(','), Object.keys(fx.strike || {}).sort().join(',')];
     var seen = {};
     lines.forEach(function (L) {
       parts.push(L.id + ':' + L.mode + ':' + L.stations.join(','));
       L.stations.forEach(function (id) { if (seen[id]) return; seen[id] = 1; var q = sMap.get(id); if (q) parts.push(id + '@' + Math.round(q.x * 10) + ',' + Math.round(q.y * 10)); });
     });
-    var pop = 0; for (var i = 0; i < state.blocks.length; i += 97) pop += state.blocks[i].pop + state.blocks[i].jobs;   // a sample, in case homes change without the day changing
-    parts.push(Math.round(pop));
+    // v153: the day, the season's demand and the slow daily growth of homes are left out: on the days in between full calculations (FULL_EVERY)
+    // the routes are reused and the trips scaled by the demand (see computeNetwork)
     return parts.join('|');
   }
   function computeNetwork(state) {
@@ -308,14 +308,17 @@
     var fx = getFx(state);
     var reach = reachList(state, sMap);
     var lines = state.lines.filter(function (L) { return L.stations.length >= 2 && !fx.strike[L.id]; });
-    var spotMult = state.blocks.map(function (b) {
+    var spotPx = fx.spots.map(function (sp) { return sp.r / mScale(state, sp.y) * 1.05; });   // v153: a quick box test first (the slow map scale only near the spot)
+    var spotMult = null;   // v153: only the full calculation needs it (worked out there), not a change of vehicles
+    function makeSpotMult() { return state.blocks.map(function (b) {
       var m = 1;
       for (var q = 0; q < fx.spots.length; q++) {
-        var sp = fx.spots[q];
+        var sp = fx.spots[q], rp = spotPx[q];
+        if (b.x - sp.x > rp || sp.x - b.x > rp || b.y - sp.y > rp || sp.y - b.y > rp) continue;
         if (Math.hypot(b.x - sp.x, b.y - sp.y) * mScale(state, b.y) <= sp.r) m = Math.max(m, sp.mult);
       }
       return m;
-    });
+    }); }
 
     var nodes = [], nodeIdx = new Map(), atStation = new Map();
     function node(sid, lid) {
@@ -356,10 +359,18 @@
     // v123: who travels where and by which route does not depend on vehicles (waits are a fixed 4 minutes), so when only vehicles or
     // vehicle types changed since the last calculation (same day, same homes and jobs, same lines, stops and events) the routes are reused
     // and only capacity, riders and money are worked out again: adding vehicles is then near instant instead of a full recalculation.
-    var sig = netSig(state, fx, lines, sMap), NB = state.blocks.length, captured = 0, walks, homeSt, potential, routes, flows, served, cov;
-    var C = netCache && netCache.sig === sig ? netCache : null;
-    if (C) { walks = C.walks; homeSt = C.homeSt; potential = C.potential; routes = C.routes; flows = C.flows; served = C.served; cov = C.cov; }
+    var sig = netSig(state, fx, lines, sMap), NB = state.blocks.length, captured = 0, walks, homeSt, potential, routes, flows, served, cov, dk = 1;
+    // v153: reused when nothing but vehicles changed on the same day (as since v123), and also on the next FULL_EVERY - 1 days if the lines,
+    // stops, events and map areas are the same: then only the number of trips follows the demand (season, events), scaled by dk. A full
+    // calculation took 6-7 s on the day-2038 save, and at 8x a day lasts 5 s, so every change of vehicles used to wait for one.
+    var C = netCache && netCache.sig === sig && state.day >= netCache.day && state.day - netCache.day < FULL_EVERY && netCache.demand > 0 ? netCache : null;
+    if (C) {
+      walks = C.walks; homeSt = C.homeSt; potential = C.potential; routes = C.routes; flows = C.flows; served = C.served; cov = C.cov; dk = fx.demand / C.demand;
+      if (C.day !== state.day && C.reachPop > 0) { var rp = 0; for (var ri = 0; ri < NB; ri++) if (served[ri]) rp += state.blocks[ri].pop; dk *= rp / C.reachPop; }   // and the homes near stops grow
+      potential *= dk;
+    }
     else {
+    spotMult = makeSpotMult();
     // walking between stops that are close together: a change of line with a short walk on top
     var walks = walkLinks(state, sMap, lines.filter(function (L) { return !fx.strike[L.id]; }));
     walks.forEach(function (wl) {
@@ -473,6 +484,8 @@
         attrAt.forEach(function (attr, sd) {
           if (sd === so) return;
           var b2 = sMap.get(sd); if (!b2) return;
+          var ddx = b2.x - a.x; if (ddx > cut || ddx < -cut) { ddx = wrapDx(ddx, state.wsz); if (ddx > cut || ddx < -cut) return; }   // v153: further than the cut-off (about 1,200 km) adds under 0.005%: skipped before the slow distance
+          if (b2.y - a.y > cut || a.y - b2.y > cut) return;
           var d = distM(a.x, a.y, b2.x, b2.y);
           if (d < BAL.longMinM) return;
           var t = trips * attr * Math.exp(-d / BAL.longGravityM) / Z;
@@ -587,13 +600,14 @@
       });
     });
 
-    netCache = { sig: sig, walks: walks, homeSt: homeSt, potential: potential, routes: routes, flows: flows, served: served, cov: cov };
+    var reachPop = 0; for (var rq = 0; rq < NB; rq++) if (served[rq]) reachPop += state.blocks[rq].pop;
+    netCache = { sig: sig, day: state.day, demand: fx.demand, reachPop: reachPop, walks: walks, homeSt: homeSt, potential: potential, routes: routes, flows: flows, served: served, cov: cov };
     }   // end of the part that v123 reuses
     var ratio = new Map();
     flows.forEach(function (f, k) {
       var lid = +k.split(':')[0];
       var cap = lineInfo.get(lid).peakCap;
-      var peak = Math.max(f[0], f[1]) * BAL.peakShare;
+      var peak = Math.max(f[0], f[1]) * dk * BAL.peakShare;
       ratio.set(k, cap > 0 ? peak / cap : 99);
     });
 
@@ -617,29 +631,33 @@
       stats.lines[lid].load = Math.max(stats.lines[lid].load, r);
     });
 
+    // v153: each step of a route keeps its key, fare multiplier and today's crowding on itself (the same step objects are shared by many
+    // routes), so this loop no longer builds text keys and looks things up for every step of every route
+    var stamp = ++ratioStamp;
     routes.forEach(function (rt) {
-      var frac = 1;
-      rt.edges.forEach(function (e) {
-        var r = ratio.get(e.lid + ':' + e.i);
-        if (r > 1) frac = Math.min(frac, 1 / r);
-      });
-      var carried = rt.trips * frac;
+      var frac = 1, km = 0, E = rt.edges, j, e;
+      for (j = 0; j < E.length; j++) {
+        e = E[j];
+        if (e._st !== stamp) { if (e._k === undefined) e._k = e.lid + ':' + e.i; e._r = ratio.get(e._k) || 0; e._fm = MODES[lineInfo.get(e.lid).line.mode].fareMult || 1; e._st = stamp; }
+        if (e._r > 1 && 1 / e._r < frac) frac = 1 / e._r;
+        km += e.km * e._fm;   // fareMult: air fares per km are far lower than ground fares in this game
+      }
+      var carried = rt.trips * dk * frac;
       captured += carried;
-      var km = 0;
-      rt.edges.forEach(function (e) { km += e.km * (MODES[lineInfo.get(e.lid).line.mode].fareMult || 1); });   // fareMult: air fares per km are far lower than ground fares in this game
       var revenue = carried * 2 * (BAL.fareBase + BAL.fareKm * km) * fx.fare;
       var prevLid = null;
-      rt.edges.forEach(function (e) {
+      for (j = 0; j < E.length; j++) {
+        e = E[j];
         var ls = stats.lines[e.lid];
-        ls.revenue += revenue * (e.km * (MODES[lineInfo.get(e.lid).line.mode].fareMult || 1) / km);   // v102: share by fare-km, like the fare itself (flights showed up to 5x their real revenue)
+        ls.revenue += revenue * (e.km * e._fm / km);   // v102: share by fare-km, like the fare itself (flights showed up to 5x their real revenue)
         if (e.lid !== prevLid) ls.riders += carried * 2;
         prevLid = e.lid;
-      });
+      }
       stats.riders += carried * 2;
       stats.revenue += revenue;
       stats.from[rt.so] = (stats.from[rt.so] || 0) + carried * 2;   // v86: for city pages
       stats.to[rt.sd] = (stats.to[rt.sd] || 0) + carried * 2;
-      var lost = rt.trips - carried;
+      var lost = rt.trips * dk - carried;
       if (lost > 0) stats.waiting[rt.so] = (stats.waiting[rt.so] || 0) + lost;
     });
 
