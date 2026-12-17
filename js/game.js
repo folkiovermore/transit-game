@@ -2056,6 +2056,35 @@
     if (n) { scheduleSave(); setTimeout(function () { toast('Reloading ' + n + ' Canary Islands map ' + (n === 1 ? 'area' : 'areas') + ' that came back empty.', 5000); }, 3000); }
   }
 
+  /* v154: the Algerian and Tunisian coast (35.6-37.44° N, 1.2° W-11.3° E) used to be asked of the Europe server, which has no data there,
+     so Tunis loaded empty and v146 filled it with estimated homes. Once, squares there with no real data (no jobs at all) are loaded again,
+     the estimated homes in them (no jobs, no job ceiling) are removed, and the towns there are checked again by the population floor. */
+  function fixNorthAfricaChunks() {
+    if (!state || state.nafix || !state.chunks || state.source !== 'osm') return;
+    state.nafix = 1;
+    function inBand(la, lo) { return la >= 35.6 && la <= 37.44 && lo >= -1.2 && lo <= 11.3; }
+    var real = {}, cand = {}, n = 0;
+    state.blocks.forEach(function (b) { var ll = map.unproject(L.point(centerPx.x + b.x, centerPx.y + b.y), Z); if (inBand(ll.lat, ll.lng) && b.jobs > 0) real[TGOsm.chunkAt(ll.lat, ll.lng)] = 1; });
+    Object.keys(state.chunks).forEach(function (k) {
+      var b = TGOsm.chunkBox(k);
+      if (b.s >= 35.6 - 1e-6 && b.n <= 37.44 + 1e-6 && b.w >= -1.2 - 1e-6 && b.e <= 11.3 + 1e-6 && !real[k]) cand[k] = 1;
+    });
+    if (!Object.keys(cand).length) return;
+    var before = state.blocks.length;
+    state.blocks = state.blocks.filter(function (b) {
+      if (b.jobs > 0 || b.jcap > 0) return true;
+      var ll = map.unproject(L.point(centerPx.x + b.x, centerPx.y + b.y), Z);
+      return !cand[TGOsm.chunkAt(ll.lat, ll.lng)];
+    });
+    Object.keys(cand).forEach(function (k) { delete state.chunks[k]; for (var q = 0; q < 4; q++) delete (state.parts || {})[k + '#' + q]; n++; });
+    Object.keys(state.pfDone || {}).forEach(function (key) {
+      var xy = key.split('|')[2].split(','), ll = map.unproject(L.point(centerPx.x + +xy[0], centerPx.y + +xy[1]), Z);
+      if (cand[TGOsm.chunkAt(ll.lat, ll.lng)]) delete state.pfDone[key];
+    });
+    scheduleSave();
+    setTimeout(function () { toast('Reloading ' + n + ' map areas on the Algerian and Tunisian coast that came back empty' + (before > state.blocks.length ? ' (estimated homes there removed until the real ones load)' : '') + '.', 6000); }, 3500);
+  }
+
   /* ---------- v146: population floor ----------
      Where OpenStreetMap barely draws homes (Mexico City had 186,000 residents within 15 km, Puebla 7,800, Tunis none), towns of 50,000+
      with less than 5% of their real population in the game are topped up to 15% (S.popFloor). Runs when a game opens and when an area
@@ -2742,7 +2771,7 @@
     ui.lastS = 0;
     $('start').className = 'overlay hidden';
     $('over').className = 'overlay hidden';
-    fixWrappedStops(); fixCanaryChunks(); relayout(); initCalc(); undoReset(); loadPlaces(); updateAutoNames();
+    fixWrappedStops(); fixCanaryChunks(); fixNorthAfricaChunks(); relayout(); initCalc(); undoReset(); loadPlaces(); updateAutoNames();
     if (state.stats && state.stats.lines && calc.ok) requestStats();   // a loaded game shows its saved numbers at once and the worker refreshes them
     else state.stats = S.computeNetwork(state);
     if (window.TGGoals) { TGGoals.ensure(state); var evs0 = TGGoals.check(state); setTimeout(function () { handleEvents(evs0.filter(function (e) { return e.type === 'ach' || e.type === 'achBulk'; })); }, 1500); }
@@ -2762,7 +2791,7 @@
     { url: 'https://overpass.kumi.systems/api/interpreter' },
     { url: 'https://overpass.private.coffee/api/interpreter' },
     { url: 'https://z.overpass-api.de/api/interpreter' },
-    { url: 'https://ovp.dresel.systems/api/interpreter', boxes: [{ s: 36, n: 71.3, w: -11, e: 24 }, { s: 36, n: 46, w: 24, e: 32 }, { s: 62, n: 67, w: -25, e: -11 },   // Europe without western Russia, plus Iceland
+    { url: 'https://ovp.dresel.systems/api/interpreter', trustEmpty: true, boxes: [{ s: 37.44, n: 71.3, w: -11, e: 24 }, { s: 36, n: 37.44, w: -11, e: -1.2 }, { s: 36, n: 37.44, w: 11.3, e: 24 },   // v154: south of 37.44° N (a square edge) only Spain and Sicily-Greece, not Algiers or Tunis (not on this server) { s: 36, n: 46, w: 24, e: 32 }, { s: 62, n: 67, w: -25, e: -11 },   // Europe without western Russia, plus Iceland
       // v129: more of Europe, clear of Russia, Syria, Iraq, Georgia and Armenia (a wrong guess only costs time: v122 asks the others when this server finds nothing)
       { s: 59.6, n: 62.5, w: 19.5, e: 27.5 }, { s: 62.5, n: 70.1, w: 20.5, e: 28 },   // Finland (Helsinki, Tampere, Turku, Oulu)
       { s: 55.7, n: 59.7, w: 24, e: 27.5 }, { s: 51.2, n: 55.7, w: 24, e: 30.5 },      // Estonia, Latvia, Lithuania, Belarus
@@ -2773,7 +2802,7 @@
       { s: 76.3, n: 80.9, w: 10, e: 34 },   // Svalbard
       { s: 44.5, n: 70, w: 27.5, e: 44.9 }, { s: 43.4, n: 44.5, w: 38.5, e: 40 }] },   // v147: European Russia west of 45° E (Moscow, St Petersburg, Volgograd, Rostov), tested on the server: it has data up to 45° E; and Sochi, short of Abkhazia
     // v62: the same operator runs one server per continent (Geofabrik extracts). The rectangles are deliberately cautious and stay clear of the borders between extracts.
-    { url: 'https://ovp.dresel.systems/api-as/interpreter', boxes: [
+    { url: 'https://ovp.dresel.systems/api-as/interpreter', trustEmpty: true, boxes: [
       { s: 29.6, n: 33.3, w: 34.2, e: 36.5 },   // Israel and the nearby Levant
       { s: 12, n: 30, w: 44, e: 60 },           // Arabian peninsula and the Gulf
       { s: 8, n: 30, w: 68, e: 92 },            // India and neighbours
@@ -2782,17 +2811,18 @@
       { s: 42.3, n: 43.6, w: 131, e: 140 },     // v147: Vladivostok (China and North Korea next to it are on this server too)
       { s: 43.6, n: 82, w: 40, e: 180 }         // v147: Russia east of 40° E (Kazan, Samara, Yekaterinburg, Novosibirsk), Kazakhstan, Mongolia; north of Georgia and Azerbaijan
     ] },
-    { url: 'https://ovp.dresel.systems/api-na/interpreter', boxes: [{ s: 19, n: 50, w: -125, e: -88 }, { s: 30.5, n: 50, w: -88.5, e: -66 }, { s: 24.3, n: 30.6, w: -83, e: -79.6 }, { s: 29, n: 30.6, w: -88, e: -83 }, { s: 18.6, n: 22.5, w: -160.6, e: -154.6 }, { s: 15.7, n: 19.1, w: -105.6, e: -92.4 }, { s: 18.55, n: 21.7, w: -92.4, e: -86.7 }] },   // v150: Florida out to 79.6° W (Miami Beach and its sea; the Bahamas are on another server) and down to Key West, plus the Panhandle; v122: also Hawaii; v126: southern Mexico (Córdoba, Oaxaca, Acapulco) and the Yucatán, clear of Guatemala and Belize   // v81: also the Midwest, the east coast and Florida (keeping clear of the Bahamas and Cuba)   // Mexico and the USA
+    { url: 'https://ovp.dresel.systems/api-na/interpreter', trustEmpty: true, boxes: [{ s: 19, n: 50, w: -125, e: -88 }, { s: 30.5, n: 50, w: -88.5, e: -66 }, { s: 24.3, n: 30.6, w: -83, e: -79.6 }, { s: 29, n: 30.6, w: -88, e: -83 }, { s: 18.6, n: 22.5, w: -160.6, e: -154.6 }, { s: 15.7, n: 19.1, w: -105.6, e: -92.4 }, { s: 18.55, n: 21.7, w: -92.4, e: -86.7 }] },   // v150: Florida out to 79.6° W (Miami Beach and its sea; the Bahamas are on another server) and down to Key West, plus the Panhandle; v122: also Hawaii; v126: southern Mexico (Córdoba, Oaxaca, Acapulco) and the Yucatán, clear of Guatemala and Belize   // v81: also the Midwest, the east coast and Florida (keeping clear of the Bahamas and Cuba)   // Mexico and the USA
     // v79: Africa, South America and Oceania. Again cautious rectangles that stay clear of other continents (Spain, Sinai, Yemen, Panama, New Guinea).
-    { url: 'https://ovp.dresel.systems/api-af/interpreter', boxes: [
-      { s: 20, n: 35.6, w: -17.5, e: 11 },      // Morocco, Algeria, Tunisia
+    { url: 'https://ovp.dresel.systems/api-af/interpreter', trustEmpty: true, boxes: [
+      { s: 20, n: 27.5, w: -17.5, e: 11 }, { s: 27.5, n: 35.6, w: -13.3, e: 11 },   // Morocco, Algeria, Tunisia (v154: not as far west as Madeira)
+      { s: 35.6, n: 37.44, w: -1.2, e: 11.3 },   // v154: the Algerian and Tunisian coast (Algiers, Annaba, Tunis, Bizerte), which the Europe box used to take
       { s: 27.5, n: 29.5, w: -18.3, e: -13.3 },  // v147: the Canary Islands (this server has them, the Europe one does not)
       { s: 21.5, n: 31.7, w: 24.7, e: 33.5 },   // Egypt west of Sinai
       { s: 11, n: 20, w: -18, e: 37.5 },        // the Sahel and West Africa
       { s: -35, n: 11, w: -18, e: 52 }          // the rest of Africa south of the Horn
     ] },
-    { url: 'https://ovp.dresel.systems/api-sa/interpreter', boxes: [{ s: -56, n: 7, w: -82, e: -34 }, { s: 7, n: 12.5, w: -76.5, e: -59 }] },
-    { url: 'https://ovp.dresel.systems/api-oc/interpreter', boxes: [{ s: -44, n: -11, w: 112, e: 154 }, { s: -48, n: -34, w: 166, e: 179 }] }
+    { url: 'https://ovp.dresel.systems/api-sa/interpreter', trustEmpty: true, boxes: [{ s: -56, n: 7, w: -82, e: -34 }, { s: 7, n: 12.5, w: -76.5, e: -59 }] },
+    { url: 'https://ovp.dresel.systems/api-oc/interpreter', trustEmpty: true, boxes: [{ s: -44, n: -11, w: 112, e: 154 }, { s: -48, n: -34, w: 166, e: 179 }] }
   ];
   function serversFor(b) {
     if (!b) return OVERPASS.filter(function (x) { return !x.boxes; });
@@ -2813,7 +2843,7 @@
       lastLoadError = 'the map servers are not answering (' + (why || 'no connection') + '), pausing ' + Math.round(wait / 1000) + ' s';
     }
   }
-  var nextServer = 0;   // each request starts on the next server, so several at once spread out
+  var nextServer = 0, srvActive = {};   // v154: requests running on each server   // each request starts on the next server, so several at once spread out
   var skipHooks = [], skipping = false, skippedKeys = {};   // "Skip this area" cancels the running load and puts the area on a skip list
   function skipLoading() { skipping = true; skipHooks.slice().forEach(function (h) { h(); }); setTimeout(function () { skipping = false; }, 150); }
 
@@ -2842,14 +2872,20 @@
         else if (failed >= started) { finished = true; stopAll(); if (emptyHold) resolve(emptyHold); else reject(new Error(reason || 'failed')); }   // v122: nobody else answered: the regional server's empty answer stands
       }
       function launch() {
+        // v154: no more than 3 requests at a time to one regional server (it allows 4 per user, and refused the rest as busy): wait for a turn
+        var nx = SRV[(startAt + started) % SRV.length];
+        if (nx.boxes && (srvActive[nx.url] || 0) >= 3) { if (!finished) timers.push(setTimeout(launch, 800)); return; }
         var i = started++;
         var ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
         if (ctl) ctls.push(ctl);
         var t = setTimeout(function () { if (ctl) try { ctl.abort(); } catch (e) { /* ignore */ } }, timeoutMs);
         timers.push(t);
-        var srv = SRV[(startAt + i) % SRV.length], surl = srv.url, host = surl.replace(/^https:\/\//, '').replace(/\/interpreter$/, '').replace(/\/api$/, '');   // v80: keep the path so the continent servers can be told apart
+        var srv = SRV[(startAt + i) % SRV.length], surl = srv.url, slotDone = false;
+        srvActive[surl] = (srvActive[surl] || 0) + 1;
+        function freeSlot() { if (!slotDone) { slotDone = true; srvActive[surl]--; } }
+        var host = surl.replace(/^https:\/\//, '').replace(/\/interpreter$/, '').replace(/\/api$/, '');   // v80: keep the path so the continent servers can be told apart
         note('ask', host);
-        fetch(surl, {
+        var fp = fetch(surl, {
           method: 'POST', body: 'data=' + encodeURIComponent(query),
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl ? ctl.signal : undefined
         }).then(function (r) {
@@ -2867,7 +2903,7 @@
           if (json && json.remark && /error|timed out|out of memory/i.test(json.remark)) throw new Error('too heavy for the server');
           if (finished) return;
           // v122: a regional server that finds nothing may simply not have that area: keep its answer and ask the others first
-          if (landData && srv.boxes && json && json.elements && !json.elements.length && SRV.length > 1) { emptyHold = json; throw new Error('no data from the regional server, asking the others'); }
+          if (landData && srv.boxes && json && json.elements && !json.elements.length && SRV.length > 1 && !srv.trustEmpty) { emptyHold = json; throw new Error('no data from the regional server, asking the others'); }   // v154: the tested servers' "nothing here" (sea) is taken at once
           finished = true; stopAll(ctl); resolve(json);
         }).catch(function (e) {
           clearTimeout(t);
@@ -2875,6 +2911,7 @@
           if (!finished) note('fail', host + ': ' + why0);
           fail(why0);
         });
+        fp.then(freeSlot, freeSlot);
         if (started < SRV.length) timers.push(setTimeout(function () { if (!finished && started < SRV.length) launch(); }, 7000));
       }
       launch();

@@ -766,7 +766,11 @@
     var events = [];
     opts = opts || {};
     // the numbers were already worked out after the last change; do not repeat the heavy calculation unless something moved
-    var stats = state.stats && state.stats._day === state.day && state.stats._nb === state.blocks.length && state.stats._nl === state.lines.length ? state.stats : computeNetwork(state);
+    // v154: when the page has the background calculation (opts.later), the day is closed with the latest numbers it has, even if map areas
+    // loaded since: it asks for fresh ones right after. Before, any area loaded during the day made this run the full calculation on the
+    // page, which froze the map for several seconds at every day end while areas were loading.
+    var fresh = state.stats && state.stats._day === state.day && state.stats._nb === state.blocks.length && state.stats._nl === state.lines.length;
+    var stats = fresh || (opts.later && state.stats && state.stats.lines) ? state.stats : computeNetwork(state);
     state.balance += stats.profit;
     state.lifetimePax += stats.riders;
     state.history.push({ day: state.day, riders: Math.round(stats.riders), profit: Math.round(stats.profit), balance: Math.round(state.balance) });
