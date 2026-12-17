@@ -1963,6 +1963,7 @@
     }
     if (r.type === 'fresh') { var nf = freshCount(state, r); return nf >= r.need ? { done: true, text: r.town + ' has its first lines' } : { done: false, text: nf + ' of ' + r.need + ' stops within ' + Math.round(r.r / 1000) + ' km' }; }
     var sMap = S.stationMap(state), near = [];
+    if (r.type === 'airport' && r.airId !== undefined) { var ap0 = sMap.get(r.airId); if (ap0) r.spot = { x: ap0.x, y: ap0.y }; }   // v157: the request follows its airport stop if it was moved (Move, or a real-stop lookup)
     groups = r.type === 'airport' ? netGroups(state, true) : groups || netGroups(state);
     var cityGroups = reqCityGroups(state, r, groups);
     working(state).forEach(function (L) { L.stations.forEach(function (id) { var s0 = sMap.get(id); if (s0 && distM(state, s0, r.spot) <= r.r && near.indexOf(s0) < 0) near.push(s0); }); });
