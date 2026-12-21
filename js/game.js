@@ -1630,7 +1630,11 @@
   function undoRestore(snap) {   // put stations and lines back as in snap (keeping names found since)
     if (ui.editing) { ui.editing = null; ui.insertMode = false; ui.hover = null; }
     var curS = S.stationMap(state);
-    state.stations = snap.stations.map(function (s) { return curS.get(s.id) || JSON.parse(JSON.stringify(s)); });
+    state.stations = snap.stations.map(function (s) {
+      var c = curS.get(s.id); if (!c) return JSON.parse(JSON.stringify(s));
+      c.x = s.x; c.y = s.y;   // v158: and its place: undoing a move left the station where it had been moved to
+      return c;
+    });
     state.lines = JSON.parse(JSON.stringify(snap.lines));
     state.lineCount = snap.lineCount;
   }
@@ -1816,6 +1820,7 @@
     state.rb = 1; state.rbg = 1;
     if (!state.gv) { state.gv = 2; state.legacy = 1; }   // done before any day has passed since the update: do not freeze everything on the next day
     afterChange(); renderSheet();
+    save();   // v158: homes are only in the full save
     toast('Scaled back ' + plan.areas + ' areas');
   }
 
@@ -1936,11 +1941,13 @@
   function restoreData(data, msg) {
     var st = data && data.state;
     if (!st || st.v !== 1 || !st.center || !Array.isArray(st.stations) || !Array.isArray(st.lines) || !Array.isArray(st.blocks)) return toast('That is not a Transit Game save.');
+    data.savedAt = Date.now();   // v158: this copy is now the newest
     var raw = JSON.stringify(packData(data));
     // v63: if the browser says no (usually it is out of space because the older copies are 10 MB each), delete the older copies and try again;
     // if it still says no, start the game anyway from memory and say so, instead of refusing to load.
     Store.put('main', raw).then(function (ok) { return ok ? ok : freeSnapshots().then(function () { return Store.put('main', raw); }); }).then(function (ok) {
       ui.dayProg = data.dayProg || 0;
+      baseAt = data.savedAt; pendingAt = 0; dropQuick();   // v158: the quick save of the game before it is not for this one
       beginGame(st, data.view);
       if (ok) toast(msg + ' Day ' + st.day + '.');
       else { saveFailed = true; toast(msg + ' Day ' + st.day + '. But this browser would not store it (' + (Store.lastError || 'no space') + '), so it is only in memory: download a backup from the Menu before you close the page.', 12000); }
@@ -2670,7 +2677,8 @@
     if (!state) return Promise.resolve();
     lastSaveAt = Date.now(); if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     var c = map.getCenter(), data = { state: state, view: { lat: c.lat, lng: c.lng, zoom: map.getZoom() }, dayProg: ui.dayProg, savedAt: Date.now() }, day = state.day;
-    return packRaw(data).then(function (raw) { if (raw) return storeRaw(raw, day); }, function () { /* could not pack: try again at the next save */ });
+    pendingAt = data.savedAt;
+    return packRaw(data).then(function (raw) { if (raw) return storeRaw(raw, day, data.savedAt); }, function () { /* could not pack: try again at the next save */ });
   }
   /* v152: the save text is built in js/saveworker.js, so the map does not freeze for half a second at every save of a big world.
      If the worker cannot be used, it is built here as before. */
@@ -2701,14 +2709,14 @@
       catch (e) { delete packW.wait[seq]; packW.ok = false; here().then(resolve, function () { resolve(null); }); }
     });
   }
-  function storeRaw(raw, day) {
+  function storeRaw(raw, day, at) {
     var p = Store.put('main', raw).then(function (ok) {
-      if (ok) { ui.lastSaved = Date.now(); saveFailed = false; if (ui.sheet === 'save') renderSheet(); }
+      if (ok) { baseAt = at; ui.lastSaved = Date.now(); saveFailed = false; if (ui.sheet === 'save') renderSheet(); }
       else if (!saveFailed) {
         saveFailed = true;
         // out of space? the older copies are the biggest thing we store, so drop them and try the main save once more
         freeSnapshots().then(function () { return Store.put('main', raw); }).then(function (ok2) {
-          if (ok2) { saveFailed = false; ui.lastSaved = Date.now(); toast('Browser storage was full, so the older copies were deleted. The game is saved.', 5000); }
+          if (ok2) { baseAt = at; saveFailed = false; ui.lastSaved = Date.now(); toast('Browser storage was full, so the older copies were deleted. The game is saved.', 5000); }
           else toast('Could not save in this browser (' + (Store.lastError || 'no space') + '). Download a backup from the Menu.', 8000);
         });
       }
@@ -2742,7 +2750,7 @@
   /* Resolves to the saved game or null. Moves a save from the old localStorage location when it finds one. */
   function loadSave() {
     return Store.get('main').then(function (raw) {
-      if (raw) { try { return parseSave(raw); } catch (e) { return null; } }
+      if (raw) { try { return applyQuick(parseSave(raw)); } catch (e) { return null; } }
       var old = null;
       try { old = window.localStorage.getItem(LEGACY_KEY); } catch (e) { /* ignore */ }
       if (!old) return null;
@@ -2760,8 +2768,37 @@
   var AUTOSAVE_MS = 180000, lastSaveAt = 0;
   function daySave() { scheduleSave(); }
   function scheduleSave() {
+    quickSoon();   // v158
     if (saveTimer) return;   // a save is already coming
     saveTimer = setTimeout(function () { saveTimer = null; save(); }, Math.max(600, lastSaveAt + AUTOSAVE_MS - Date.now()));
+  }
+
+  /* v158: the quick save. The full save (25 MB and more on a big world) is written in the background and does not finish when the page is
+     closed or refreshed, so whatever changed since the last one was lost. What you build and earn (QUICK_KEYS: everything but the homes,
+     landmarks and loaded map areas, well under 1 MB) is also written at once to localStorage: half a second after a change, every 20 s
+     while the game runs and when the page is left. loadSave puts it on top of the full save it belongs to (base = that save's savedAt).
+     Map areas and homes are left out together on purpose: an area marked loaded without its homes would stay empty for good. */
+  var QUICK_KEY = 'transit-game-quick', baseAt = 0, pendingAt = 0, quickTimer = null;
+  var QUICK_KEYS = ['stations', 'lines', 'nextId', 'lineCount', 'balance', 'day', 'negDays', 'over', 'lifetimePax', 'history', 'stats', 'goals', 'req', 'ev', 'ach', 'unlocked', 'seed'];
+  function quickSave() {
+    if (quickTimer) { clearTimeout(quickTimer); quickTimer = null; }
+    if (!state) return;
+    try {
+      var c = map.getCenter(), part = {};
+      QUICK_KEYS.forEach(function (k) { if (state[k] !== undefined) part[k] = state[k]; });
+      window.localStorage.setItem(QUICK_KEY, JSON.stringify({ at: Date.now(), base: [baseAt, pendingAt], center: state.center, view: { lat: c.lat, lng: c.lng, zoom: map.getZoom() }, dayProg: ui.dayProg, state: part }));
+    } catch (e) { /* no room or not allowed: the full save is still made */ }
+  }
+  function quickSoon() { if (!quickTimer) quickTimer = setTimeout(quickSave, 500); }
+  function dropQuick() { try { window.localStorage.removeItem(QUICK_KEY); } catch (e) { /* ignore */ } }
+  function applyQuick(data) {
+    var st = data && data.state, q = null;
+    baseAt = (data && data.savedAt) || 0; pendingAt = 0;
+    try { q = JSON.parse(window.localStorage.getItem(QUICK_KEY)); } catch (e) { return data; }
+    if (!st || !baseAt || !q || !q.state || !q.center || !st.center || !(q.at > baseAt) || q.base.indexOf(baseAt) < 0 || q.center.lat !== st.center.lat || q.center.lng !== st.center.lng) return data;
+    QUICK_KEYS.forEach(function (k) { if (q.state[k] !== undefined) st[k] = q.state[k]; });
+    data.view = q.view; data.dayProg = q.dayProg;
+    return data;
   }
 
   /* ---------- new game and start screen ---------- */
@@ -2796,7 +2833,8 @@
     { url: 'https://overpass.kumi.systems/api/interpreter' },
     { url: 'https://overpass.private.coffee/api/interpreter' },
     { url: 'https://z.overpass-api.de/api/interpreter' },
-    { url: 'https://ovp.dresel.systems/api/interpreter', trustEmpty: true, boxes: [{ s: 37.44, n: 71.3, w: -11, e: 24 }, { s: 36, n: 37.44, w: -11, e: -1.2 }, { s: 36, n: 37.44, w: 11.3, e: 24 },   // v154: south of 37.44° N (a square edge) only Spain and Sicily-Greece, not Algiers or Tunis (not on this server) { s: 36, n: 46, w: 24, e: 32 }, { s: 62, n: 67, w: -25, e: -11 },   // Europe without western Russia, plus Iceland
+    { url: 'https://ovp.dresel.systems/api/interpreter', trustEmpty: true, boxes: [{ s: 37.44, n: 71.3, w: -11, e: 24 }, { s: 36, n: 37.44, w: -11, e: -1.2 }, { s: 36, n: 37.44, w: 11.3, e: 24 },   // v154: south of 37.44° N (a square edge) only Spain and Sicily-Greece, not Algiers or Tunis (not on this server)
+      { s: 36, n: 46, w: 24, e: 32 }, { s: 62, n: 67, w: -25, e: -11 },   // Europe without western Russia, plus Iceland
       // v129: more of Europe, clear of Russia, Syria, Iraq, Georgia and Armenia (a wrong guess only costs time: v122 asks the others when this server finds nothing)
       { s: 59.6, n: 62.5, w: 19.5, e: 27.5 }, { s: 62.5, n: 70.1, w: 20.5, e: 28 },   // Finland (Helsinki, Tampere, Turku, Oulu)
       { s: 55.7, n: 59.7, w: 24, e: 27.5 }, { s: 51.2, n: 55.7, w: 24, e: 30.5 },      // Estonia, Latvia, Lithuania, Belarus
@@ -3206,6 +3244,7 @@
       if (blocks && keys) keys.forEach(function (k) { st.chunks[k] = 1; });
       ui.dayProg = 0;
       chunkFailed = {};
+      baseAt = 0; pendingAt = 0; dropQuick();   // v158
       beginGame(st, null);
       save();
       if (useReal && !blocks) toast('Real building data was not available, using a generated city.');
@@ -3276,7 +3315,7 @@
       ui.dayProg += dt * ui.speed / DAY_SEC;
       if (ui.dayProg >= 1) { if (calc.busy) ui.dayProg = 0.999; else { ui.dayProg = 0; dayEnd(); } }   // wait for the background calculation before the day closes
       $('dayBar').style.width = Math.round(ui.dayProg * 100) + '%';
-      saveAcc += dt; if (saveAcc > 20) { saveAcc = 0; save(); }
+      saveAcc += dt; if (saveAcc > 20) { saveAcc = 0; quickSave(); }   // v158: only the quick save; this made a full save every 20 s, so the 3 minutes of v128 never applied
     }
     draw(state && ui.speed > 0 && $('start').className.indexOf('hidden') >= 0 ? dt : 0);
     requestAnimationFrame(frame);
@@ -3367,8 +3406,8 @@
       if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z') && !e.shiftKey) { e.preventDefault(); doUndo(); }
       else if ((e.ctrlKey || e.metaKey) && (((e.key === 'z' || e.key === 'Z') && e.shiftKey) || e.key === 'y' || e.key === 'Y')) { e.preventDefault(); doRedo(); }   // v130
     });
-    window.addEventListener('pagehide', save);
-    document.addEventListener('visibilitychange', function () { if (document.hidden) save(); });
+    window.addEventListener('pagehide', function () { quickSave(); save(); });
+    document.addEventListener('visibilitychange', function () { if (document.hidden) { quickSave(); save(); } });
 
     $('tileKey').value = getTileKey();
     function applyKey() {
