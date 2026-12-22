@@ -3066,19 +3066,20 @@
     // Guatemala City, San José, Panama City; Cancún is on the North America one). Kept clear of Mexico, Florida and Colombia. Its "nothing here"
     // is not taken at once (no trustEmpty): the boxes take in some sea and small islands that may belong to other servers.
     { url: 'https://ovp.dresel.systems/api-ca/interpreter', boxes: [
-      { s: 20.9, n: 27.3, w: -79.4, e: -72.6 },   // the Bahamas (Nassau, Freeport, Bimini) and eastern Cuba
-      { s: 19.8, n: 23.3, w: -85, e: -72.6 },     // Cuba (Havana)
-      { s: 17.5, n: 20.2, w: -78.5, e: -65.2 },   // Jamaica, Haiti, the Dominican Republic, Puerto Rico
+      { s: 20.9, n: 27.3, w: -79.4, e: -72.6, sea: true },   // v162: sea = true: every island in the box was found on this server, so "nothing here" is sea and is taken at once. The Bahamas (Nassau, Freeport, Bimini) and eastern Cuba
+      { s: 19.8, n: 23.3, w: -85, e: -72.6, sea: true },     // Cuba (Havana)
+      { s: 17.5, n: 20.2, w: -78.5, e: -65.2, sea: true },   // Jamaica, Haiti, the Dominican Republic, Puerto Rico
       { s: 7, n: 13.9, w: -92.3, e: -77.4 },      // El Salvador, Honduras, Nicaragua, Costa Rica, Panama, the Guatemalan coast
       { s: 13.9, n: 15.9, w: -91.5, e: -83 }, { s: 15.9, n: 17.8, w: -91.4, e: -83 }, { s: 17.8, n: 18.1, w: -89.15, e: -87.4 }   // Guatemala, Belize
     ] },
     { url: 'https://ovp.dresel.systems/api-sa/interpreter', trustEmpty: true, boxes: [{ s: -56, n: 7, w: -82, e: -34 }, { s: 7, n: 12.5, w: -76.5, e: -59 }] },
     { url: 'https://ovp.dresel.systems/api-oc/interpreter', trustEmpty: true, boxes: [{ s: -44, n: -11, w: 112, e: 154 }, { s: -48, n: -34, w: 166, e: 179 }] }
   ];
+  function inBox(b, r) { var E = 1e-6; return b.s >= r.s - E && b.n <= r.n + E && b.w >= r.w - E && b.e <= r.e + E; }   // v145: a square ending at 14.7 works out as 14.700000000000001, which used to count as outside a box ending at 14.7
+  function trustsEmpty(srv, b) { return !!srv.trustEmpty || !!(b && srv.boxes && srv.boxes.some(function (r) { return r.sea && inBox(b, r); })); }
   function serversFor(b) {
     if (!b) return OVERPASS.filter(function (x) { return !x.boxes; });
-    var E = 1e-6;   // v145: a square ending at 14.7 works out as 14.700000000000001, which used to count as outside a box ending at 14.7
-    return OVERPASS.filter(function (x) { return !x.boxes || x.boxes.some(function (r) { return b.s >= r.s - E && b.n <= r.n + E && b.w >= r.w - E && b.e <= r.e + E; }); });
+    return OVERPASS.filter(function (x) { return !x.boxes || x.boxes.some(function (r) { return inBox(b, r); }); });
   }
   var lastLoadError = '';
   var coolUntil = 0, coolStep = 0;   // when every server fails to answer, pause for a while instead of hammering them (45 s, then 90 s, up to 3 min)
@@ -3122,16 +3123,17 @@
         if (started < SRV.length) launch();                  // a server answered badly: try the next at once
         else if (failed >= started) { finished = true; stopAll(); if (emptyHold) resolve(emptyHold); else reject(new Error(reason || 'failed')); }   // v122: nobody else answered: the regional server's empty answer stands
       }
-      function launch() {
+      function launch(again, tries) {   // again = place in SRV of a regional server that was busy and is asked once more
         // v154: no more than 3 requests at a time to one regional server (it allows 4 per user, and refused the rest as busy): wait for a turn
-        var nx = SRV[(startAt + started) % SRV.length];
-        if (nx.boxes && (srvActive[nx.url] || 0) >= 3) { if (!finished) timers.push(setTimeout(launch, 800)); return; }
-        var i = started++;
+        var ix = again != null ? again : (startAt + started) % SRV.length, nx = SRV[ix];
+        if (finished) return;
+        if (nx.boxes && (srvActive[nx.url] || 0) >= 3) { timers.push(setTimeout(function () { launch(again, tries); }, 800)); return; }
+        if (again == null) started++;
         var ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
         if (ctl) ctls.push(ctl);
         var t = setTimeout(function () { if (ctl) try { ctl.abort(); } catch (e) { /* ignore */ } }, timeoutMs);
         timers.push(t);
-        var srv = SRV[(startAt + i) % SRV.length], surl = srv.url, slotDone = false;
+        var srv = nx, surl = srv.url, slotDone = false;
         srvActive[surl] = (srvActive[surl] || 0) + 1;
         function freeSlot() { if (!slotDone) { slotDone = true; srvActive[surl]--; } }
         var host = surl.replace(/^https:\/\//, '').replace(/\/interpreter$/, '').replace(/\/api$/, '');   // v80: keep the path so the continent servers can be told apart
@@ -3154,12 +3156,18 @@
           if (json && json.remark && /error|timed out|out of memory/i.test(json.remark)) throw new Error('too heavy for the server');
           if (finished) return;
           // v122: a regional server that finds nothing may simply not have that area: keep its answer and ask the others first
-          if (landData && srv.boxes && json && json.elements && !json.elements.length && SRV.length > 1 && !srv.trustEmpty) { emptyHold = json; throw new Error('no data from the regional server, asking the others'); }   // v154: the tested servers' "nothing here" (sea) is taken at once
+          if (landData && srv.boxes && json && json.elements && !json.elements.length && SRV.length > 1 && !trustsEmpty(srv, area)) { emptyHold = json; throw new Error('no data from the regional server, asking the others'); }   // v154: the tested servers' "nothing here" (sea) is taken at once
           finished = true; stopAll(ctl); resolve(json);
         }).catch(function (e) {
           clearTimeout(t);
           var why0 = e && e.name === 'AbortError' ? 'timed out' : (e && e.message) || 'no connection';
           if (!finished) note('fail', host + ': ' + why0);
+          // v162: a regional server is often busy for only a few seconds: ask it again (up to 4 times, 10 s apart: what its busy answer asks for) instead of giving up on the area. It is the only one that surely has it
+          if (!finished && srv.boxes && why0 === 'server busy' && (tries || 0) < 4) {
+            timers.push(setTimeout(function () { launch(ix, (tries || 0) + 1); }, 10500));
+            if (started < SRV.length) launch();
+            return;
+          }
           fail(why0);
         });
         fp.then(freeSlot, freeSlot);
