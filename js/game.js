@@ -126,16 +126,19 @@
   /* ---------- drawing ---------- */
   /* shown only when map tiles cannot load, so you still have something to navigate by */
   function drawGrid() {
-    var step = 128, x0 = Math.floor((V.cx - V.w / 2 / V.s) / step) * step, y0 = Math.floor((V.cy - V.h / 2 / V.s) / step) * step;
+    var step = 128; while (step * V.s < 48) step *= 2;   // v164: zoomed far out it was thousands of lines
+    var x0 = Math.floor((V.cx - V.w / 2 / V.s) / step) * step, y0 = Math.floor((V.cy - V.h / 2 / V.s) / step) * step;
     ctx.strokeStyle = 'rgba(255,255,255,0.06)'; ctx.lineWidth = 1; ctx.beginPath();
     for (var gx = x0; gx < V.cx + V.w / 2 / V.s + step; gx += step) { var a = toScreen({ x: gx, y: 0 }).x; ctx.moveTo(a, 0); ctx.lineTo(a, V.h); }
     for (var gy = y0; gy < V.cy + V.h / 2 / V.s + step; gy += step) { var b = toScreen({ x: 0, y: gy }).y; ctx.moveTo(0, b); ctx.lineTo(V.w, b); }
     ctx.stroke();
   }
 
-  /* v114: the heat map is drawn into its own canvas and reused while the view and the day stay the same (it used to redraw every block
-     every frame); when it is redrawn, only blocks in the grid cells on screen are looked at. */
-  var heatCv = null, heatKey = '', blockGrid = null, BG_CELL = 2048;
+  /* v164: the heat map (homes and jobs) is painted once into square tiles, like map tiles, and while the map moves the tiles just slide along.
+     Before, every block on screen was painted again on every frame of a drag (about 950,000 blocks are in the day-2409 save).
+     A tile is painted again when the day or the blocks change; until then the old one stays. Only a few are painted per frame, the ones on
+     screen first; after a zoom the old zoom's tiles fill in, stretched, until the new ones are ready. */
+  var blockGrid = null, BG_CELL = 2048;
   function blockIndex() {
     if (blockGrid && blockGrid.n === state.blocks.length && blockGrid.st === state) return blockGrid;
     var g = new Map();
@@ -143,38 +146,81 @@
     blockGrid = { n: state.blocks.length, st: state, g: g };
     return blockGrid;
   }
+  var HT = 512, HEAT_PX = 6e6, HEAT_MS = 6;   // tile size in its own pixels; work allowed per frame: pixels painted, milliseconds
+  var heat = { st: null, s: 0, q: 0, tiles: new Map(), old: null, oldS: 0, spare: [] };
+  function heatDrop(m) { if (m) m.forEach(function (t) { if (heat.spare.length < 40) heat.spare.push(t.c); }); }
+  function paintHeatTile(t, i, j) {   // returns how many pixels of glow it painted
+    var c = t.c = t.c || heat.spare.pop() || document.createElement('canvas');
+    if (c.width !== HT || c.height !== HT) { c.width = HT; c.height = HT; }
+    var hc = c.getContext('2d'), k = V.s * heat.q, side = HT / k, x0 = i * side, y0 = j * side, pad = 90 / V.s;
+    hc.setTransform(1, 0, 0, 1, 0, 0); hc.globalCompositeOperation = 'source-over'; hc.globalAlpha = 1; hc.clearRect(0, 0, HT, HT);
+    hc.globalCompositeOperation = 'lighter';
+    var I = blockIndex(), gx0 = Math.floor((x0 - pad) / BG_CELL), gx1 = Math.floor((x0 + side + pad) / BG_CELL), gy0 = Math.floor((y0 - pad) / BG_CELL), gy1 = Math.floor((y0 + side + pad) / BG_CELL);
+    var home = heatSprite('home'), job = heatSprite('job'), px = 0;
+    function cell(a) {
+      if (a.day !== state.day) { a.day = state.day; a.mx = 0; for (var q = 0; q < a.length; q++) a.mx = Math.max(a.mx, a[q].pop, a[q].jobs); }
+      if (Math.sqrt(a.mx) * 2.3 * V.s > 1) px += drawHeat(hc, a, -x0 * k, -y0 * k, k, heat.q, home, job);   // else even its biggest block is too small to show
+    }
+    if ((gx1 - gx0 + 1) * (gy1 - gy0 + 1) > I.g.size) I.g.forEach(function (a, key) {   // zoomed far out: walk the cells there are
+      var z = key.indexOf(','), gx = +key.slice(0, z), gy = +key.slice(z + 1); if (gx >= gx0 && gx <= gx1 && gy >= gy0 && gy <= gy1) cell(a);
+    });
+    else for (var gx = gx0; gx <= gx1; gx++) for (var gy = gy0; gy <= gy1; gy++) { var a = I.g.get(gx + ',' + gy); if (a) cell(a); }
+    t.day = state.day; t.n = state.blocks.length; t.any = px > 0;
+    return px;
+  }
   function drawBlocks() {
     if (!ui.showDemand) return;
     if (ui.view.chunks) drawChunks();
-    var key = [V.cx, V.cy, V.s, V.w, V.h, OX, state.blocks.length, state.day, dpr].join('|');
-    if (!heatCv) heatCv = document.createElement('canvas');
-    var W = Math.round(V.w * dpr), H = Math.round(V.h * dpr);
-    if (key !== heatKey || heatCv.width !== W || heatCv.height !== H) {
-      heatKey = key;
-      if (heatCv.width !== W || heatCv.height !== H) { heatCv.width = W; heatCv.height = H; }
-      var hc = heatCv.getContext('2d');
-      hc.setTransform(dpr, 0, 0, dpr, 0, 0); hc.clearRect(0, 0, V.w, V.h);
-      hc.globalCompositeOperation = 'lighter';
-      var I = blockIndex(), pad = 90 / V.s, gx0 = Math.floor((V.cx - OX - V.w / 2 / V.s - pad) / BG_CELL), gx1 = Math.floor((V.cx - OX + V.w / 2 / V.s + pad) / BG_CELL),
-        gy0 = Math.floor((V.cy - V.h / 2 / V.s - pad) / BG_CELL), gy1 = Math.floor((V.cy + V.h / 2 / V.s + pad) / BG_CELL);
-      var sx = V.w / 2 - (V.cx - OX) * V.s, sy = V.h / 2 - V.cy * V.s, home = heatSprite('home'), job = heatSprite('job');
-      if ((gx1 - gx0 + 1) * (gy1 - gy0 + 1) > I.g.size) {   // zoomed far out: walk the cells there are
-        I.g.forEach(function (a) { drawHeat(hc, a, sx, sy, home, job); });
-      } else {
-        for (var gx = gx0; gx <= gx1; gx++) for (var gy = gy0; gy <= gy1; gy++) { var a = I.g.get(gx + ',' + gy); if (a) drawHeat(hc, a, sx, sy, home, job); }
+    var q = Math.min(dpr, 1);   // a glow is soft anyway: on sharp screens it is painted at normal resolution and stretched
+    if (heat.st !== state || heat.q !== q) { heatDrop(heat.tiles); heatDrop(heat.old); heat = { st: state, s: V.s, q: q, tiles: new Map(), old: null, oldS: 0, spare: heat.spare }; }
+    if (heat.s !== V.s) {
+      var ready = 0; heat.tiles.forEach(function (t) { if (t.day !== undefined) ready++; });
+      if (ready || !heat.old) { heatDrop(heat.old); heat.old = heat.tiles; heat.oldS = heat.s; } else heatDrop(heat.tiles);
+      heat.tiles = new Map(); heat.s = V.s;
+    }
+    var W = V.w * dpr, H = V.h * dpr, size = Math.round(HT * dpr / q), ox = Math.round(W / 2 - (V.cx - OX) * V.s * dpr), oy = Math.round(H / 2 - V.cy * V.s * dpr);
+    var i0 = Math.floor(-ox / size), i1 = Math.floor((W - 1 - ox) / size), j0 = Math.floor(-oy / size), j1 = Math.floor((H - 1 - oy) / size), ci = (i0 + i1) / 2, cj = (j0 + j1) / 2, todo = [];
+    for (var i = i0 - 1; i <= i1 + 1; i++) for (var j = j0 - 1; j <= j1 + 1; j++) {
+      var t = heat.tiles.get(i + ',' + j), on = i >= i0 && i <= i1 && j >= j0 && j <= j1;
+      if (!t || t.day !== state.day || t.n !== state.blocks.length) todo.push({ i: i, j: j, t: t, p: (t ? 100 : 0) + (on ? 0 : 1000) + Math.hypot(i - ci, j - cj) });   // missing on screen, then out of date, then the ring just outside
+    }
+    if (todo.length) {
+      todo.sort(function (a, b) { return a.p - b.p; });
+      var t0 = performance.now(), px = 0;
+      for (var n = 0; n < todo.length; n++) {
+        var d = todo[n]; if (n && (px > HEAT_PX || performance.now() - t0 > HEAT_MS || d.p >= 100)) break;   // at least one a frame; out-of-date and outside ones one at a time
+        if (!d.t) heat.tiles.set(d.i + ',' + d.j, d.t = { i: d.i, j: d.j });
+        px += paintHeatTile(d.t, d.i, d.j);
       }
-      hc.globalAlpha = 1; hc.globalCompositeOperation = 'source-over';
+      var keep = (i1 - i0 + 3) * (j1 - j0 + 3) * copyOffsets().length + 12;
+      if (heat.tiles.size > keep) heat.tiles.forEach(function (t, k) { if (heat.tiles.size > keep && (t.i < i0 - 1 || t.i > i1 + 1 || t.j < j0 - 1 || t.j > j1 + 1)) { heat.tiles.delete(k); if (heat.spare.length < 40) heat.spare.push(t.c); } });
     }
-    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = 'lighter'; ctx.drawImage(heatCv, 0, 0); ctx.restore();
+    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = 'lighter';
+    var gaps = false;
+    for (var a = i0; a <= i1; a++) for (var b = j0; b <= j1; b++) {
+      var e = heat.tiles.get(a + ',' + b); if (!e) { gaps = true; continue; }
+      if (e.any) ctx.drawImage(e.c, ox + a * size, oy + b * size, size, size);
+    }
+    if (gaps && heat.old) {   // tiles of the zoom before, stretched, only where the new ones are missing
+      ctx.beginPath();
+      for (var a2 = i0; a2 <= i1; a2++) for (var b2 = j0; b2 <= j1; b2++) if (!heat.tiles.get(a2 + ',' + b2)) ctx.rect(ox + a2 * size, oy + b2 * size, size, size);
+      ctx.clip();
+      var f = V.s / heat.oldS * size;
+      heat.old.forEach(function (o) { var x = ox + o.i * f, y = oy + o.j * f; if (o.any && x < W && y < H && x + f > 0 && y + f > 0) ctx.drawImage(o.c, x, y, f, f); });
+    } else if (!gaps && heat.old) { heatDrop(heat.old); heat.old = null; }
+    ctx.restore();
   }
-  function drawHeat(hc, a, sx, sy, home, job) {
+  function drawHeat(hc, a, sx, sy, k, q, home, job) {   // k: pixels per game unit in the tile
+    var n = 0;
     for (var i = 0; i < a.length; i++) {
-      var b = a[i], px = b.x * V.s + sx, py = b.y * V.s + sy;
-      if (px < -90 || py < -90 || px > V.w + 90 || py > V.h + 90) continue;
-      var rp = Math.sqrt(b.pop) * 2.3 * V.s, rj = Math.sqrt(b.jobs) * 2.3 * V.s;
-      if (rp > 1) { hc.globalAlpha = Math.min(0.5, 0.10 + Math.sqrt(b.pop) / 110); hc.drawImage(home, px - rp, py - rp, rp * 2, rp * 2); }
-      if (rj > 1) { hc.globalAlpha = Math.min(0.55, 0.12 + Math.sqrt(b.jobs) / 100); hc.drawImage(job, px - rj, py - rj, rj * 2, rj * 2); }
+      var b = a[i], rp = Math.sqrt(b.pop) * 2.3 * k, rj = Math.sqrt(b.jobs) * 2.3 * k, m = rp > rj ? rp : rj;
+      if (m <= q) continue;
+      var px = b.x * k + sx, py = b.y * k + sy;
+      if (px < -m || py < -m || px > HT + m || py > HT + m) continue;
+      if (rp > q) { hc.globalAlpha = Math.min(0.5, 0.10 + Math.sqrt(b.pop) / 110); hc.drawImage(home, px - rp, py - rp, rp * 2, rp * 2); n += rp * rp * 4 + 60; }
+      if (rj > q) { hc.globalAlpha = Math.min(0.55, 0.12 + Math.sqrt(b.jobs) / 100); hc.drawImage(job, px - rj, py - rj, rj * 2, rj * 2); n += rj * rj * 4 + 60; }
     }
+    return n;
   }
 
   /* Heat map: each block is a soft glow, and glows add up where blocks overlap. */
