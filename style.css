@@ -230,3 +230,11 @@ input.search { width: 100%; box-sizing: border-box; margin-top: 10px; padding: 1
 .goalcard .pos { white-space: nowrap; }   /* the reward stays on one line: "+€2.80M", not "+" above it */
 .goalhint { color: #E8D9A8; }
 .sheet > .btn, .sheet > .btnrow, .sheet > .cityrow { flex-shrink: 0; }   /* v121: no squeezed buttons or rows in a full panel */
+
+/* v161: map poster */
+.posterimg { display: block; width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line); }
+.posterline { display: flex; align-items: center; gap: 10px; min-height: 40px; cursor: pointer; font-size: 14px; }
+.posterline input { width: 18px; height: 18px; flex-shrink: 0; }
+.sheet > a, .sheet > .fld { flex-shrink: 0; }
+.fld { display: flex; flex-direction: column; gap: 5px; }
+.fld select { width: 100%; height: 42px; border-radius: 10px; border: 1px solid var(--line); background: #2a2c2f; color: inherit; padding: 0 8px; font: inherit; }

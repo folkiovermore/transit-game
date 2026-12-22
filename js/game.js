@@ -1579,6 +1579,86 @@
     }).join('') + '</div>';
     return h;
   }
+  /* ---------- v161: map poster ----------
+     A metro-style picture of one city's lines, drawn by js/poster.js in a worker. Nothing in the save changes. */
+  var PO = { key: null, on: {}, dark: false, seed: 1, busy: false, part: 0, img: null, url: '', msg: '', seq: 0, w: null };
+  var PO_LOCAL = { metro: 1, tram: 1, lightrail: 1, rail: 1, ferry: 1, bus: 1 };
+  function posterCities() { return cityList().map(function (c) { c.pl = c.lines.filter(function (L) { return PO_LOCAL[L.mode]; }); return c; }).filter(function (c) { return c.pl.length; }).sort(function (a, b) { return b.pl.length - a.pl.length || b.stops.length - a.stops.length; }); }
+  function posterStop() { if (PO.w && PO.busy) { PO.w.terminate(); PO.w = null; } PO.busy = false; PO.seq++; }
+  function posterClear() { posterStop(); if (PO.w) { PO.w.terminate(); PO.w = null; } if (PO.url) URL.revokeObjectURL(PO.url); PO.url = ''; PO.img = null; PO.msg = ''; }
+  function posterOpen(key) {
+    var list = posterCities();
+    if (!list.length) { toast('Build a local line first: the poster shows metro, tram, light rail, commuter rail, bus and ferry lines', 4000); return; }
+    var c = list.find(function (x) { return x.key === key; }) || list[0];
+    if (PO.key !== c.key || PO.game !== state.seed) {
+      posterClear(); PO.key = c.key; PO.game = state.seed; PO.on = {}; PO.seed = 1;
+      var rails = c.pl.filter(function (L) { return L.mode !== 'bus' && L.mode !== 'ferry'; }), sm = S.stationMap(state);
+      (rails.length ? rails : c.pl).forEach(function (L) {   // buses, ferries and trains that run far out of town start unticked
+        if (L.mode === 'rail') { var mid = c.stops[0], far = L.stations.some(function (id) { var q = sm.get(id); return Math.hypot(q.x - mid.x, q.y - mid.y) * S.mScale(state, mid.y) > 70000; }); if (far && rails.length > 1) return; }
+        PO.on[L.id] = 1;
+      });
+    }
+    ui.sheet = 'poster'; ui.selLine = null; ui.selStation = null; renderSheet(); renderDock(); $('sheet').scrollTop = 0;
+  }
+  function sheetPoster() {
+    var list = posterCities(), c = list.find(function (x) { return x.key === PO.key; }), h = head('Map poster', 'Your lines as a metro map, to download');
+    if (!c) return h + '<p class="muted">No local lines here any more.</p>';
+    h += '<label class="fld small"><span class="muted">City</span><select id="posterCity">' + list.slice(0, 80).map(function (x) { return '<option value="' + esc(x.key) + '"' + (x === c ? ' selected' : '') + '>' + esc(x.town) + (x.country ? ', ' + esc(x.country) : '') + ' (' + x.pl.length + ')</option>'; }).join('') + '</select></label>';
+    if (PO.url) h += '<a href="' + PO.url + '" target="_blank" rel="noopener"><img class="posterimg" src="' + PO.url + '" alt="Map poster of ' + esc(c.town) + '"></a>';
+    if (PO.busy) h += '<div class="muted small">Drawing the map, up to 15 seconds. You can keep playing.</div><span class="bar"><span id="posterBar" style="width:' + Math.round(5 + PO.part * 95) + '%;background:#6FD08C"></span></span>';
+    if (PO.msg) h += '<p class="small neg">' + esc(PO.msg) + '</p>';
+    var n = c.pl.filter(function (L) { return PO.on[L.id]; }).length;
+    if (PO.url && !PO.busy) h += '<button type="button" class="btn big primary" data-act="postersave">Download picture</button><div class="btnrow"><button type="button" class="btn" data-act="postershuffle">Try another layout</button></div>';
+    h += '<div class="segrow"><button type="button" class="seg' + (PO.dark ? '' : ' on') + '" data-act="posterdark" data-id="0">Light</button><button type="button" class="seg' + (PO.dark ? ' on' : '') + '" data-act="posterdark" data-id="1">Dark</button></div>';
+    if (!PO.url || PO.stale) h += '<button type="button" class="btn big primary" data-act="postermake"' + (n && !PO.busy ? '' : ' disabled') + '>' + (PO.busy ? 'Drawing…' : n ? 'Draw the map' : 'Tick at least one line') + '</button>';
+    h += '<div class="muted small"><b>Lines on the map</b></div><div class="togglelist">' + c.pl.map(function (L) { return '<label class="posterline"><input type="checkbox" data-poster="' + L.id + '"' + (PO.on[L.id] ? ' checked' : '') + '><span class="dot" style="background:' + L.color + '"></span><span>' + lineName(L) + '</span></label>'; }).join('') + '</div>';
+    return h;
+  }
+  function posterMake() {
+    var c = posterCities().find(function (x) { return x.key === PO.key; }); if (!c || PO.busy) return;
+    var ls = c.pl.filter(function (L) { return PO.on[L.id]; }); if (!ls.length) return;
+    var sm = S.stationMap(state), used = {}, rail = {};
+    ls.forEach(function (L) { L.stations.forEach(function (id) { used[id] = 1; if (L.mode !== 'bus') rail[id] = 1; }); });
+    posterStop(); var seq = PO.seq; PO.busy = true; PO.part = 0; PO.msg = ''; PO.stale = false;
+    var fail = function (m) { if (seq !== PO.seq) return; posterStop(); PO.stale = true; PO.msg = m; if (ui.sheet === 'poster') renderSheet(); };
+    try { PO.w = PO.w || new Worker('js/poster.js'); } catch (e) { fail('This browser could not start the drawing.'); return; }
+    PO.w.onerror = function () { fail('The map could not be drawn. Reload the page and try again.'); };
+    PO.w.onmessage = function (ev) {
+      var d = ev.data; if (d.seq !== PO.seq) return;
+      if (d.part !== undefined) { PO.part = d.part; var b = $('posterBar'); if (b) b.style.width = Math.round(5 + d.part * 95) + '%'; return; }
+      if (d.error || !d.out) { fail('The map could not be drawn' + (d.error ? ' (' + d.error + ')' : '') + '.'); return; }
+      posterPng(d.out).then(function (blob) {
+        if (seq !== PO.seq) return;
+        PO.busy = false; if (PO.url) URL.revokeObjectURL(PO.url);   // the worker stays, with its layout, so light and dark switch at once
+        PO.img = blob; PO.url = URL.createObjectURL(blob); PO.name = c.town; if (ui.sheet === 'poster') renderSheet(); else toast('Your map poster of ' + c.town + ' is ready: Menu › Map poster', 4000);
+      }, function () { fail('The picture is too big for this browser. Untick a few lines and try again.'); });
+    };
+    PO.w.postMessage({ seq: seq, title: c.town, sub: 'day ' + state.day, dark: PO.dark, seed: PO.seed, ms: 9000,
+      lines: ls.map(function (L) { return { id: L.id, fam: L.branchOf || L.id, name: lineRaw(L).replace(/^\[[^\]]*\]\s*/, ''), color: L.color, stations: L.stations.slice() }; }),
+      stations: Object.keys(used).map(function (id) { var q = sm.get(+id); return { id: q.id, name: q.name, x: q.x, y: q.y, r: rail[id] ? 1 : 0 }; }),
+      walks: ((state.stats && state.stats.walk) || []).filter(function (w) { return used[w.a] && used[w.b]; }) });
+    if (ui.sheet === 'poster') renderSheet();
+  }
+  function posterPng(o) {   // SVG text -> PNG, as sharp as phones allow (about 16 million pixels)
+    return new Promise(function (ok, no) {
+      var im = new Image(), u = URL.createObjectURL(new Blob([o.svg], { type: 'image/svg+xml;charset=utf-8' })), k = Math.min(2, Math.sqrt(16e6 / (o.w * o.h)));
+      im.onload = function () {
+        try {
+          var cv = document.createElement('canvas'); cv.width = Math.floor(o.w * k); cv.height = Math.floor(o.h * k);
+          cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height); URL.revokeObjectURL(u);
+          cv.toBlob(function (b) { cv.width = cv.height = 0; if (b) ok(b); else no(); }, 'image/png');
+        } catch (e) { no(e); }
+      };
+      im.onerror = function () { URL.revokeObjectURL(u); no(); };
+      im.src = u;
+    });
+  }
+  function posterSave() {
+    if (!PO.url) return;
+    var a = document.createElement('a'); a.href = PO.url; a.download = 'map-' + (PO.name || 'city').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-') + '-day-' + state.day + (PO.dark ? '-dark' : '') + '.png';
+    document.body.appendChild(a); a.click(); a.remove(); toast('Map poster downloaded');
+  }
+
   function sheetCity() {
     var c = cityList().find(function (x) { return x.key === ui.cityKey; });
     if (!c) return head('City', 'No working stops here any more', 'cities');
@@ -1608,7 +1688,7 @@
     });
     if (lms.length) h += '<p class="muted small"><b>Landmarks served (' + lms.length + ')</b>: ' + lms.slice(0, 12).join(' · ') + (lms.length > 12 ? ' and ' + (lms.length - 12) + ' more' : '') + '</p>';
     h += reqHistHtml(myHist, 20, false);
-    h += '<div class="btnrow"><button type="button" class="btn primary" data-act="cityshow">Show on map</button></div>';
+    h += '<div class="btnrow"><button type="button" class="btn primary" data-act="cityshow">Show on map</button>' + (c.lines.some(function (L) { return PO_LOCAL[L.mode]; }) ? '<button type="button" class="btn" data-act="poster" data-key="' + esc(c.key) + '">Map poster</button>' : '') + '</div>';
     return h;
   }
 
@@ -1747,6 +1827,7 @@
     else if (ui.sheet === 'trip') html = sheetTrip();
     else if (ui.sheet === 'cities') html = sheetCities();
     else if (ui.sheet === 'city') html = sheetCity();
+    else if (ui.sheet === 'poster') html = sheetPoster();
     el.innerHTML = html;
     if (ui.sheet === 'search' && ui.search && ui.search.focus) { ui.search.focus = false; var si0 = $('searchInput'); if (si0) { si0.focus(); si0.select(); } }
   }
@@ -1914,6 +1995,7 @@
     var rt = undo.redo[undo.redo.length - 1];   // v130
     h += '<div class="btnrow"><button type="button" class="btn" data-act="undo"' + (ut ? '' : ' disabled') + '>↶ Undo' + (ut ? ': ' + esc(ut.label) : ' (nothing to undo)') + '</button></div>' +
       (rt ? '<div class="btnrow"><button type="button" class="btn" data-act="redo">↷ Redo: ' + esc(rt.label) + '</button></div>' : '') + (undo.stack.length > 1 ? '<p class="muted small">' + undo.stack.length + ' changes can be undone, newest first. Undo works for building and changing lines and stations since the game was opened.</p>' : '');
+    h += '<button type="button" class="btn big" data-act="poster">🗺 Map poster</button>';
     h += mapDataHtml();
     h += rebalanceHtml();
     h += viewSettingsHtml();
@@ -2096,7 +2178,8 @@
   }
 
   function achHtml(T, al) {
-    var h = '';
+    var h = '', next = al.filter(function (a) { return !a.day && a.frac > 0 && a.frac < 1; }).sort(function (a, b) { return b.frac - a.frac; }).slice(0, 4);   // v161
+    if (next.length) h += '<div class="muted small achgroup"><b>Nearly there</b></div><div class="achs">' + next.map(function (a) { return '<div class="ach"><span class="achicon">' + a.icon + '</span><span class="achtxt"><b>' + esc(a.title) + '</b><span class="muted small">' + esc(a.desc) + '</span><span class="bar"><span style="width:' + Math.round(a.frac * 100) + '%;background:#F2C14E"></span></span></span><span class="muted small achday">' + Math.floor(a.frac * 100) + '%</span></div>'; }).join('') + '</div>';
     T.ACH_GROUPS.forEach(function (g) {
       var items = al.filter(function (a) { return a.group === g[0]; });
       if (!items.length) return;
@@ -2769,6 +2852,11 @@
       case 'delete':
         if (window.confirm('Delete this line? You get half the vehicle cost back.')) { S.deleteLine(state, ui.selLine); ui.selLine = null; ui.sheet = 'lines'; afterChange(); }
         break;
+      case 'poster': posterOpen(t.getAttribute('data-key')); break;
+      case 'postermake': posterMake(); break;
+      case 'postershuffle': PO.seed++; posterMake(); break;
+      case 'posterdark': { var pd0 = id === 1; if (pd0 !== PO.dark) { PO.dark = pd0; if (PO.url && !PO.busy) posterMake(); else { if (PO.busy) { posterStop(); posterMake(); } else renderSheet(); } } break; }
+      case 'postersave': posterSave(); break;
       case 'fixcrowd': fixCrowding(); break;
       case 'fixcrowd1': fixCrowding(ui.selLine); break;
       case 'vplus': res = S.setVehicles(state, ui.selLine, 1); if (!res.ok) toast(res.msg); afterChange(); break;
@@ -3477,6 +3565,9 @@
         if (!vr.ok) toast(vr.msg); else if (vr.msg) toast(vr.msg);
         e.target.blur(); afterChange(); renderSheet(); return;
       }
+      if (e.target && e.target.id === 'posterCity' && state) { posterOpen(e.target.value); return; }
+      var pl = e.target && e.target.getAttribute && e.target.getAttribute('data-poster');
+      if (pl && state) { if (e.target.checked) PO.on[pl] = 1; else delete PO.on[pl]; PO.stale = true; if (PO.busy) posterStop(); var sc = $('sheet').scrollTop; renderSheet(); $('sheet').scrollTop = sc; return; }
       var k = e.target && e.target.getAttribute && e.target.getAttribute('data-lv');
       if (!k || !state) return;
       lv()[k] = e.target.value; saveLv(); renderSheet();
