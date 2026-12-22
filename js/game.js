@@ -2390,13 +2390,14 @@
     if (RQ.active.length) h += '<div class="card muted small reqcard" data-act="goaltab" data-id="req" style="cursor:pointer">🏛 ' + RQ.active.length + (RQ.active.length === 1 ? ' city request' : ' city requests') + ' waiting: ' + RQ.active.map(function (r) { return esc(r.town); }).join(', ') + ' ›</div>';
     h += '<div class="muted small"><b>Active goals</b>, paid when done</div>';
     G.active.forEach(function (g) {
-      var p = T.progress(state, g, m);
+      var p = T.progress(state, g, m), list = !p.bad && /^(\d+ of \d+) \((.+)\)$/.exec(p.text || '');   // v163: "29 of 31 (Tirana, Vienna…)": the names get a line of their own
       var left = g.deadline !== undefined ? Math.max(0, g.deadline - state.day + 1) + ' days left'
         : g.start !== undefined && T.goalDays ? (function () { var d = Math.max(1, g.start + T.goalDays(g) - state.day); return d <= 10 ? '<span class="neg">missed in ' + d + (d === 1 ? ' day' : ' days') + '</span>' : 'missed in ' + d + ' days'; })() : '';   // v125
       h += '<div class="card goalcard"><span class="lrow"><b>' + esc(newMoney(g.title)) + '</b><span class="grow"></span><span class="pos">+' + fmt(g.reward) + '</span></span>' +
-        '<span class="muted">' + labels[g.kind] + ' · ' + esc(g.desc) + '</span>' +
+        '<span class="muted">' + labels[g.kind] + ' · ' + esc(T.goalDesc(g)) + '</span>' +
         '<span class="bar"><span style="width:' + Math.round(p.frac * 100) + '%;background:#6FD08C"></span></span>' +
-        '<span class="lrow muted small"><span' + (p.bad ? ' class="neg"' : '') + '>' + esc(p.bad || p.text) + '</span><span class="grow"></span><span>' + left + '</span></span>' +
+        '<span class="lrow muted small"><span' + (p.bad ? ' class="neg"' : '') + '>' + esc(p.bad || (list ? list[1] : p.text)) + '</span><span class="grow"></span><span>' + left + '</span></span>' +
+        (list ? '<span class="muted small goallist">' + esc(list[2]) + '</span>' : '') +
         (p.hint ? '<span class="muted small goalhint">💡 ' + esc(p.hint) + '</span>' : '') +
         '<span class="lrow">' + (g.spot || g.towns ? '<button type="button" class="btn small" data-act="gotospot" data-id="' + g.id + '">Show on map</button>' : '') + '<span class="grow"></span><button type="button" class="btn small" data-act="skipgoal" data-id="' + g.id + '">Skip</button></span></div>';
     });
