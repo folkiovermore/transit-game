@@ -1622,9 +1622,9 @@
     })]);
   }
   /* v142: a yes/no question with buttons that say what they do (the browser's own box only offers OK and Cancel) */
-  function ask(html, yes, no, onYes) {
+  function ask(html, yes, no, onYes, good) {   // v160: good = a normal button, not a red one
     var bg = document.createElement('div'); bg.className = 'askbg';
-    bg.innerHTML = '<div class="askbox" role="dialog" aria-modal="true"><div>' + html + '</div><div class="lrow"><button type="button" class="btn" data-a="no">' + esc(no) + '</button><button type="button" class="btn danger" data-a="yes">' + esc(yes) + '</button></div></div>';
+    bg.innerHTML = '<div class="askbox" role="dialog" aria-modal="true"><div>' + html + '</div><div class="lrow"><button type="button" class="btn" data-a="no">' + esc(no) + '</button><button type="button" class="btn ' + (good ? 'primary' : 'danger') + '" data-a="yes">' + esc(yes) + '</button></div></div>';
     function close() { bg.remove(); document.removeEventListener('keydown', key); }
     function key(e) { if (e.key === 'Escape') close(); }
     bg.addEventListener('click', function (e) {
@@ -1642,6 +1642,8 @@
     var nm = function (L) { return lineRaw(L); };
     for (var id in lb) if (!la[id]) return lb[id].branchOf ? 'New branch ' + nm(lb[id]) : 'New line';
     for (var id2 in la) if (!lb[id2]) return 'Deleted ' + nm(la[id2]);
+    var nv = 0; for (var id4 in lb) if (la[id4].vehicles !== lb[id4].vehicles) nv++;
+    if (nv > 1) return 'Vehicles on ' + nv + ' lines';   // v160: Fix crowding
     for (var id3 in lb) {
       var A = la[id3], B = lb[id3];
       if (A.stations.length < B.stations.length) return 'Stop added to ' + nm(B);
@@ -2397,6 +2399,49 @@
     });
     return out;
   }
+  /* v160: Fix crowding: buys the vehicles that bring every line over 100% full at peak (people are left behind) down to about CROWD_TO,
+     which leaves room for the summer's 6% more riders. The load is worked out from everyone who wants to ride, not only those who fit,
+     so vehicles x load / target is the number needed. A line with fewer places for a few days (an event) is planned on its normal ones. */
+  var CROWD_TO = 0.9;
+  function crowdPlan(only) {
+    var P = { rows: [], n: 0, cost: 0, day: 0, capped: [] }, st = state.stats, f = window.TGGoals ? TGGoals.fx(state) : { cap: {} };
+    if (!st || !st.lines) return P;
+    state.lines.forEach(function (L) {
+      if ((only && L.id !== only) || L.stations.length < 2 || !(L.vehicles > 0)) return;
+      var load = ((st.lines[L.id] || {}).load || 0) * (f.cap[L.id] || 1);
+      if (load <= 1) return;
+      var want = Math.ceil(L.vehicles * load / CROWD_TO - 1e-9), add = Math.min(BAL.maxVehicles, want) - L.vehicles;
+      if (want > BAL.maxVehicles) P.capped.push(L);
+      if (add <= 0) return;
+      P.rows.push({ L: L, load: load, add: add, cost: add * S.vehPrice(L) });
+      P.n += add; P.cost += add * S.vehPrice(L); P.day += add * S.vehDay(L);
+    });
+    P.rows.sort(function (a, b) { return b.load - a.load; });
+    return P;
+  }
+  function fixCrowding(only) {
+    if (calc.busy) {   // the numbers do not count the latest change yet: buying on them could buy twice
+      toast('Working out the latest numbers first…', 2500);
+      var st0 = state; calc.cbs.push(function () { if (state === st0) fixCrowding(only); }); return;
+    }
+    var P = crowdPlan(only), many = P.rows.length > 1;
+    var cap = P.capped.length ? '<p class="muted small">' + P.capped.slice(0, 3).map(lineName).join(', ') + (P.capped.length > 3 ? ' and ' + (P.capped.length - 3) + ' more' : '') + ': ' + BAL.maxVehicles + ' vehicles is the most a line can have, so a bigger vehicle type (Change type) is needed too.</p>' : '';
+    if (!P.rows.length) { toast(P.capped.length ? 'Already at ' + BAL.maxVehicles + ' vehicles: choose a bigger vehicle type with Change type' : 'No line is over 100% full now', 4000); return; }
+    var short = state.balance < P.cost, st1 = state;
+    ask('<b>Fix crowding' + (many ? ' on ' + P.rows.length + ' lines' : ' on ' + lineName(P.rows[0].L)) + '?</b><p>Buys <b>' + num(P.n) + ' vehicle' + (P.n > 1 ? 's' : '') + '</b> for <b>' + fmt(P.cost) + '</b>, to bring ' + (many ? 'each line' : 'it') + ' down to about ' + Math.round(CROWD_TO * 100) + '% full at peak. They cost ' + fmt(P.day) + ' a day to run.</p>' +
+      '<div class="muted small">' + P.rows.slice(0, 6).map(function (o) { return lineName(o.L) + ': ' + Math.round(o.load * 100) + '% full, ' + o.L.vehicles + ' → ' + (o.L.vehicles + o.add); }).join('<br>') + (P.rows.length > 6 ? '<br>and ' + (P.rows.length - 6) + ' more' : '') + '</div>' + cap +
+      (short ? '<p class="small neg">You have ' + fmt(state.balance) + ', so the fullest lines go first until the money runs out.</p>' : ''),
+      'Buy ' + num(P.n), 'Cancel', function () {
+        if (state !== st1) return;
+        var n = 0, bal = state.balance, broke = false;
+        P.rows.forEach(function (o) {
+          if (!S.lineById(state, o.L.id)) return;
+          for (var i = 0; i < o.add && !broke; i++) { if (state.balance < S.vehPrice(o.L)) { broke = true; break; } if (S.setVehicles(state, o.L.id, 1).ok) n++; else break; }
+        });
+        if (n) { toast('Bought ' + num(n) + ' vehicle' + (n > 1 ? 's' : '') + ' for ' + fmt(bal - state.balance) + (broke ? '. The money ran out before the rest' : '') + '. Undo takes it all back.', 5000); afterChange(); }
+        else toast('Not enough money for a vehicle', 3000);
+      }, true);
+  }
   function lineRows() {
     var sMap = S.stationMap(state);
     var v = lv(), st = state.stats || { lines: {} }, fxo = window.TGGoals ? TGGoals.fx(state) : null, q = v.q.trim().toLowerCase();
@@ -2470,6 +2515,8 @@
         '<label>Show<select data-lv="status">' + opt(STATUSES, v.status) + '</select></label></div>' +
         (countryList.length > 1 ? '<div class="lfrow"><label>Country<select data-lv="country">' + opt(countryList, v.country) + '</select></label></div>' : '') + '</div>';
     }
+    var cp = crowdPlan();
+    if (cp.rows.length) h += '<button type="button" class="btn big" data-act="fixcrowd">Fix crowding: ' + cp.rows.length + (cp.rows.length === 1 ? ' line' : ' lines') + ', ' + num(cp.n) + ' vehicles, ' + fmt(cp.cost) + '</button>';
     h += '<div id="lineList" class="lineList">' + lineListHtml() + '</div>';
     return h;
   }
@@ -2517,6 +2564,9 @@
     h += '<div class="stepper"><span><b>Vehicles</b> <span class="muted">(' + fmt(S.vehPrice(L)) + ' each)</span></span><span class="grow"></span>' +
       '<button type="button" class="round" data-act="vminus" aria-label="Sell a vehicle">−</button><input id="vehInput" class="vinput" type="number" inputmode="numeric" min="1" max="' + S.BAL.maxVehicles + '" value="' + L.vehicles + '" aria-label="Number of vehicles">' +
       '<button type="button" class="round primary" data-act="vplus" aria-label="Buy a vehicle">+</button></div>';
+    var cp1 = crowdPlan(L.id);
+    if (cp1.rows.length) h += '<div class="btnrow"><button type="button" class="btn" data-act="fixcrowd1">Fix crowding: buy ' + num(cp1.n) + ' for ' + fmt(cp1.cost) + '</button></div>';
+    if (cp1.capped.length) h += '<p class="muted small">Too full even with ' + BAL.maxVehicles + ' vehicles: choose a bigger vehicle type with Change type.</p>';
     if (ui.pickingColor) {
       h += '<div class="swatches"><span class="muted small">Line colour</span><div class="swrow">' + PALETTE.map(function (c) {
         return '<button type="button" class="sw' + (c.toLowerCase() === String(L.color).toLowerCase() ? ' on' : '') + '" data-act="setcolor" data-color="' + c + '" style="background:' + c + '" aria-label="Colour ' + c + '"></button>';
@@ -2719,6 +2769,8 @@
       case 'delete':
         if (window.confirm('Delete this line? You get half the vehicle cost back.')) { S.deleteLine(state, ui.selLine); ui.selLine = null; ui.sheet = 'lines'; afterChange(); }
         break;
+      case 'fixcrowd': fixCrowding(); break;
+      case 'fixcrowd1': fixCrowding(ui.selLine); break;
       case 'vplus': res = S.setVehicles(state, ui.selLine, 1); if (!res.ok) toast(res.msg); afterChange(); break;
       case 'vminus': res = S.setVehicles(state, ui.selLine, -1); if (!res.ok) toast(res.msg); afterChange(); break;
       case 'linefrom': ui.pendingStation = ui.selStation; ui.sheet = 'newline'; renderSheet(); break;
