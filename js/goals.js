@@ -955,8 +955,8 @@
       case 'borders': { var c3 = borders(state, m).length; f = c3 / g.target; text = c3 + ' of ' + g.target + ' pairs'; break; }
       case 'national': { var c4 = PLACES ? nationalNet(state, m, topCities(g.cc)) : []; f = c4.length / g.target; text = c4.length + ' of ' + g.target + ' joined' + (c4.length ? ': ' + c4.join(', ') : ''); break; }
       case 'citylines': { var c5 = townStats(state, m).lines; f = (c5 ? c5.n : 0) / g.target; text = c5 ? c5.town + ': ' + c5.n + ' of ' + g.target + ' lines' : 'No city yet'; break; }
-      case 'citymodes': { var c6 = townStats(state, m).modes; f = (c6 ? c6.nm : 0) / g.target; text = c6 ? c6.town + ': ' + c6.nm + ' of ' + g.target + ' modes' : 'No city yet'; break; }
-      case 'metrocities': { var c7 = townStats(state, m).metro.length; f = c7 / g.target; text = c7 + ' of ' + g.target + ' cities'; break; }
+      case 'citymodes': { var c6 = townStats(state, m).modes; f = (c6 ? c6.nm : 0) / g.target; text = c6 ? c6.town + ': ' + c6.nm + ' of ' + g.target + ' modes (' + Object.keys(c6.modes).map(modeName).join(', ') + ')' : 'No city yet'; break; }
+      case 'metrocities': { var c7 = townStats(state, m).metro.length; f = c7 / g.target; text = c7 + ' of ' + g.target + (c7 ? ' (' + townStats(state, m).metro.join(', ') + ')' : ''); break; }
       case 'lmkind': { var c8 = (m.lmKinds || {})[g.lm] || 0; f = c8 / g.target; text = c8 + ' of ' + g.target + ' ' + LM_PLURAL[g.lm]; break; }
       case 'loop': f = m.maxLoopStops / g.target; text = m.maxLoopStops ? 'Biggest loop: ' + m.maxLoopStops + ' of ' + g.target + ' stops' : 'No loop yet'; break;
       case 'modehub': f = m.modeHub / g.target; text = 'Best stop: ' + m.modeHub + ' of ' + g.target + ' modes'; break;
@@ -1030,6 +1030,15 @@
   function lineLabel(L) { return L.name || ('Line ' + (L.n || L.id)); }
   function listNames(a, max) { max = max || 3; return a.slice(0, max).join(', ') + (a.length > max ? ' and ' + (a.length - max) + ' more' : ''); }
   var MODE_NAMES = { bus: 'bus', tram: 'tram', lightrail: 'light rail', coach: 'coach', rail: 'commuter rail', metro: 'metro', intercity: 'intercity', hsr: 'high-speed rail', ferry: 'ferry', plane: 'plane' };
+  /* v163: what to do, without the numbers and names of the day the goal was made: the progress line and the hint show those, up to date.
+     Works on the text, so goals already open in a save are tidied too. */
+  function goalDesc(g) {
+    return (g.desc || '')
+      .replace(/ (Joined now|Served now|Best now|Longest now|Biggest gap now|Still missing)\b.*$/, '')
+      .replace(/ You have (named )?[\d,]+ (now|so far)\.$/, '').replace(/ [\d,.]+( km)? now\.$/, '')
+      .replace(/ \((\d+ now: |\d+ now\)\. Some near|now: ).*$/, '.')
+      .replace(/ \((you have |it makes )?[^() ]+ now\)/, '');
+  }
   function goalHint(state, g, m) {
     var sMap = S.stationMap(state), lines = working(state), stats = state.stats || { lines: {} };
     function topLine(score, unit) {   // the line with the highest score
@@ -1047,7 +1056,9 @@
       return 'Closest: ' + listNames(names) + ' (' + best + ' ' + what + ')';
     }
     switch (g.key) {
-      case 'millioncity': case 'olympic': { var ms = (g.key === 'olympic' ? olympics : millions)(state, m).missing; return ms.length ? 'Nearest to your stops: ' + listNames(ms.slice(0, 3).map(function (P) { return P.n; })) : ''; }
+      case 'busyair': { var bm = busyServed(state).missing; return bm.length ? 'Busiest still to add: ' + listNames(bm, 6) : ''; }
+      case 'islandair': { var im = islandsServed(state).missing; return im.length ? 'Near your airports: ' + im.slice(0, 5).join(', ') : ''; }
+      case 'millioncity': case 'olympic': { var ms = (g.key === 'olympic' ? olympics : millions)(state, m).missing; return ms.length ? (g.key === 'olympic' ? 'Still missing, nearest first: ' : 'Nearest to your stops: ') + ms.slice(0, g.key === 'olympic' ? 23 : 3).map(function (P) { return P.n; }).join(', ') : ''; }
       case 'national': { if (!PLACES) return ''; var tc = topCities(g.cc), jn = nationalNet(state, m, tc), left = tc.filter(function (P) { return jn.indexOf(P.n) < 0; }).map(function (P) { return P.n; }); return left.length ? 'Still to join: ' + left.join(', ') : ''; }
       case 'citymodes': return 'Any city counts. Most modes now: ' + townStats(state, m).all.slice().sort(function (a, b) { return b.nm - a.nm; }).slice(0, 4).map(function (t) { return t.town + ' ' + t.nm; }).join(', ');
       case 'hub': return nearTarget(stopCounts(), g.target, 'lines');
@@ -2200,7 +2211,7 @@
 
   var api = {
     ensure: ensureGoals, renameCity: renameCity, check: function (s) { return check(s); }, achList: achList, ACH_GROUPS: GROUPS, checkAch: checkAch, skip: skip, progress: progress, metrics: metrics, fx: fx, seasonOf: seasonOf, SEASONS: SEASONS,
-    activeEvents: activeEvents, ensureReq: ensureReq, reqProgress: reqProgress, reqNearest: reqNearest, SPOT_M: SPOT_M, RETIRE_DAYS: RETIRE_DAYS, LM_M: LM_M, goalDays: goalDays, corridorLegs: corridorLegs, firstOpenLeg: firstOpenLeg, capitalsJoined: capitalsJoined, journeyStep: journeyStep, journeyName: journeyName, abandonJourney: abandonJourney, makeJourney: makeJourney, checkJourney: checkJourney, POI_KINDS: POI_KINDS, netGroups: netGroups, setPlaces: setPlaces, makeLink: makeLink, declineRequest: declineRequest, moodOf: moodOf, makeRequest: makeRequest, checkRequests: checkRequests, spawnEvent: spawnEvent, EVENT_TYPES: EVENT_TYPES, GOAL_TYPES: Object.keys(MAKERS), makeGoal: function (state, key) { return makeGoal(state, key, metrics(state)); }, YEAR: YEAR
+    activeEvents: activeEvents, ensureReq: ensureReq, reqProgress: reqProgress, reqNearest: reqNearest, SPOT_M: SPOT_M, RETIRE_DAYS: RETIRE_DAYS, LM_M: LM_M, goalDays: goalDays, corridorLegs: corridorLegs, firstOpenLeg: firstOpenLeg, capitalsJoined: capitalsJoined, journeyStep: journeyStep, journeyName: journeyName, abandonJourney: abandonJourney, makeJourney: makeJourney, checkJourney: checkJourney, POI_KINDS: POI_KINDS, netGroups: netGroups, setPlaces: setPlaces, makeLink: makeLink, declineRequest: declineRequest, moodOf: moodOf, makeRequest: makeRequest, checkRequests: checkRequests, spawnEvent: spawnEvent, EVENT_TYPES: EVENT_TYPES, goalDesc: goalDesc, GOAL_TYPES: Object.keys(MAKERS), makeGoal: function (state, key) { return makeGoal(state, key, metrics(state)); }, YEAR: YEAR
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TGGoals = api;
