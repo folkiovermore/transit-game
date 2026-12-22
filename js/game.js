@@ -1104,7 +1104,7 @@
       if (!rq) return pumpNames();
       nameBusy = true;
       var rl = map.unproject(L.point(centerPx.x + rq.spot.x, centerPx.y + rq.spot.y), Z);
-      fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=' + (rq.real && rq.type !== 'area' ? 10 : 14) + '&addressdetails=1&lat=' + rl.lat.toFixed(6) + '&lon=' + rl.lng.toFixed(6))
+      fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&accept-language=en&zoom=' + (rq.real && rq.type !== 'area' ? 10 : 14) + '&addressdetails=1&lat=' + rl.lat.toFixed(6) + '&lon=' + rl.lng.toFixed(6))
         .then(function (r) { if (!r.ok) throw new Error('bad status'); return r.json(); })
         .then(function (j) {
           var a = (j && j.address) || {};
@@ -1118,11 +1118,12 @@
         .then(function () { setTimeout(function () { nameBusy = false; pumpNames(); }, 1100); });
       return;
     }
+    if (typeof id === 'string' && id.indexOf('en:') === 0) return pumpEnglish(st, id);
     var s = S.stationMap(st).get(id);
     if (!s || (s.named && s.cc !== undefined && s.town !== undefined)) return pumpNames();
     nameBusy = true;
     var ll = map.unproject(L.point(centerPx.x + s.x, centerPx.y + s.y), Z);
-    fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=17&addressdetails=1&lat=' + ll.lat.toFixed(6) + '&lon=' + ll.lng.toFixed(6))
+    fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&accept-language=en&zoom=17&addressdetails=1&lat=' + ll.lat.toFixed(6) + '&lon=' + ll.lng.toFixed(6))
       .then(function (r) { if (!r.ok) throw new Error('bad status'); return r.json(); })
       .then(function (j) { if (st === state) applyName(st, s, j); })
       .catch(function () {
@@ -1132,9 +1133,65 @@
       })
       .then(function () { setTimeout(function () { nameBusy = false; pumpNames(); }, 1100); });
   }
+  /* v159: city names in one language. OpenStreetMap answered in the browser's language, so a game played on a Polish and an English
+     computer had New York as "New York" (37 stops) and "Nowy Jork" (45), as two cities with their own page, mood and requests. All
+     lookups now ask for English. Stops looked up in another language are known by their country ("Niemcy" is not "Germany"): each of
+     their towns is looked up once more, in the background, and the doubles become one city. Names of stops and lines stay as they are.
+     s.en = looked up in English, so a country OpenStreetMap spells differently from the browser (Turkey, Türkiye) is asked only once. */
+  var enTries = {}, enMerged = [];
+  function foreignStops(st) {
+    var D; try { D = new Intl.DisplayNames(['en'], { type: 'region' }); } catch (e) { return []; }
+    return st.stations.filter(function (s) {
+      if (s.en || !s.cc || !s.country || s.town === undefined) return false;
+      try { return D.of(s.cc) !== s.country; } catch (e) { return false; }
+    });
+  }
+  function queueEnglish() {
+    enTries = {}; enMerged = [];
+    var seen = {};
+    foreignStops(state).forEach(function (s) { var k = 'en:' + cityKey(s); if (!seen[k]) { seen[k] = 1; nameQueue.push(k); } });
+    pumpNames();
+  }
+  function pumpEnglish(st, id) {
+    var list = foreignStops(st).filter(function (s) { return 'en:' + cityKey(s) === id; }), s = list[0];
+    if (!s) return pumpNames();
+    nameBusy = true;
+    var ll = map.unproject(L.point(centerPx.x + s.x, centerPx.y + s.y), Z);
+    fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&accept-language=en&zoom=17&addressdetails=1&lat=' + ll.lat.toFixed(6) + '&lon=' + ll.lng.toFixed(6))
+      .then(function (r) { if (!r.ok) throw new Error('bad status'); return r.json(); })
+      .then(function (j) {
+        var a = (j && j.address) || {};
+        if (st !== state || String(a.country_code || '').toUpperCase() !== s.cc) return;
+        setCityEnglish(list, a.city || a.town || a.village || a.municipality || a.hamlet || s.town, a.country || '');
+      })
+      .catch(function () { enTries[id] = (enTries[id] || 0) + 1; if (enTries[id] < 3) setTimeout(function () { if (st === state) { nameQueue.push(id); pumpNames(); } }, 8000); })   // still no answer: asked again the next time the game opens
+      .then(function () {
+        setTimeout(function () {
+          nameBusy = false;
+          if (enMerged.length && !nameQueue.some(function (q) { return String(q).indexOf('en:') === 0; })) { toast('City names are now all in English. Joined into one: ' + enMerged.slice(0, 6).join(', ') + (enMerged.length > 6 ? ' and ' + (enMerged.length - 6) + ' more' : '') + '.', 7000); enMerged = []; }
+          pumpNames();
+        }, 1100);
+      });
+  }
+  function setCityEnglish(list, town, country) {
+    var from = cityKey(list[0]), old = list[0].town, cc = list[0].cc, auto = [];
+    if (town !== old) {
+      state.lines.forEach(function (L) { if (L.autoNamed && L.name && autoLineName(L) === L.name) auto.push(L); });
+      if (state.stations.some(function (s) { return s.town === town && s.cc === cc; })) enMerged.push(town);
+    }
+    list.forEach(function (s) { s.town = town; s.country = country; s.en = 1; });
+    if (town !== old) {
+      auto.forEach(function (L) { if (autoLineName(L) !== L.name) L.keepName = lineEnds(L); });   // an automatic name stays until the line's ends change
+      if (window.TGGoals && TGGoals.renameCity) TGGoals.renameCity(state, from, cc + '|' + town, town);
+      if (ui.cityKey === from) ui.cityKey = cc + '|' + town;
+    }
+    scheduleSave();
+    if (ui.sheet === 'cities' || ui.sheet === 'city') { clearTimeout(ui.cityTimer); ui.cityTimer = setTimeout(renderSheet, 1500); }
+  }
+  function lineEnds(L) { return L.stations[0] + '-' + L.stations[L.stations.length - 1]; }
   function applyName(st, s, j) {
     var a = (j && j.address) || {};
-    s.cc = String(a.country_code || '').toUpperCase(); s.country = a.country || '';
+    s.cc = String(a.country_code || '').toUpperCase(); s.country = a.country || ''; s.en = 1;
     s.town = a.city || a.town || a.village || a.municipality || a.hamlet || '';   // v84: used for automatic line names
     if (ui.sheet === 'cities' || ui.sheet === 'city') { clearTimeout(ui.cityTimer); ui.cityTimer = setTimeout(renderSheet, 1500); }   // v91: the list fills in as towns arrive
     if (s.named) { scheduleSave(); updateAutoNames(); return; }                 // only the country was missing, keep the name
@@ -1365,6 +1422,7 @@
         if (s0.town === undefined) { autoAsked[id + L.mode] = 1; queueName(id); }
         if (L.mode === 'plane' && !s0.icao && state.source === 'osm') { autoAsked[id + L.mode] = 1; queueReal(id, 'plane', 'code'); }   // v86: also asks again (once a session) when an earlier lookup found no code
       });
+      if (L.keepName && L.name) { if (L.keepName === lineEnds(L)) return; delete L.keepName; }   // v159
       var nm = autoLineName(L);
       if (nm && nm !== L.name) { L.name = nm; L.autoNamed = true; changed = true; }
     });
@@ -1704,7 +1762,7 @@
     q = (q || '').trim(); if (!q) return;
     var S0 = ui.search; S0.q = q; S0.busy = true; S0.msg = ''; S0.results = null; renderSheetForce();
     var b = map.getBounds(), vb = [b.getWest(), b.getNorth(), b.getEast(), b.getSouth()].map(function (v) { return v.toFixed(4); }).join(',');
-    fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&addressdetails=1&viewbox=' + vb + '&q=' + encodeURIComponent(q))
+    fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&accept-language=en&limit=8&addressdetails=1&viewbox=' + vb + '&q=' + encodeURIComponent(q))
       .then(function (r) { if (!r.ok) throw new Error('status ' + r.status); return r.json(); })
       .then(function (list) { S0.results = list || []; if (!S0.results.length) S0.msg = 'Nothing found for "' + q + '". Try adding the town or country.'; })
       .catch(function (e) { S0.msg = 'Search did not answer (' + ((e && e.message) || 'no connection') + '). Try again in a moment.'; })
@@ -2819,7 +2877,7 @@
     if (window.TGGoals) { TGGoals.ensure(state); var evs0 = TGGoals.check(state); setTimeout(function () { handleEvents(evs0.filter(function (e) { return e.type === 'ach' || e.type === 'achBulk'; })); }, 1500); }
     updateHud(); renderDock(); renderSheet(); renderBanner();
     state.stations.forEach(function (x) { if (x.named && !x.custom && /^[A-Za-z]?\d{1,4}[A-Za-z]?$/.test(String(x.name).trim())) { x.named = false; x.name = 'Stop ' + x.id; } });
-    nameQueue = []; queueUnnamed();
+    nameQueue = []; queueUnnamed(); queueEnglish();
     ((state.req && state.req.active) || []).forEach(function (r) { if (r.place === undefined) r.asked = 0; }); pumpReqNames();
     upgradeOldSave(state);
     setTimeout(ensureView, 2500);
