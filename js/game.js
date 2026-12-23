@@ -3294,6 +3294,7 @@
     var SRV = serversFor(area);
     note = note || function () {};
     var hook = null, startAt = nextServer++;
+    if (timeoutMs <= 30000) SRV.forEach(function (x, i) { if (x.boxes) startAt = i; });   // v169: small lookups ask the region's own server first, not after up to three slow worldwide ones (7 s each)
     function drop() { var i = skipHooks.indexOf(hook); if (i >= 0) skipHooks.splice(i, 1); }
     var prom = new Promise(function (resolve, reject) {
       var ctls = [], timers = [], finished = false, failed = 0, started = 0, reason = '', emptyHold = null;
@@ -3314,8 +3315,8 @@
       function launch(again, tries) {   // again = place in SRV of a regional server that was busy and is asked once more
         // v154: no more than 3 requests at a time to one regional server (it allows 4 per user, and refused the rest as busy): wait for a turn
         var ix = again != null ? again : (startAt + started) % SRV.length, nx = SRV[ix];
-        if (finished) return;
-        if (nx.boxes && (srvActive[nx.url] || 0) >= 3) { timers.push(setTimeout(function () { launch(again, tries); }, 800)); return; }
+        if (finished) return;   // v169: a small lookup (a real stop you asked for) may use the 4th place, so it does not wait behind the map areas
+        if (nx.boxes && (srvActive[nx.url] || 0) >= (timeoutMs <= 30000 ? 4 : 3)) { timers.push(setTimeout(function () { launch(again, tries); }, 800)); return; }
         if (again == null) started++;
         var ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
         if (ctl) ctls.push(ctl);
