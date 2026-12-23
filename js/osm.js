@@ -182,6 +182,8 @@
   };
   function stopQuery(mode, lat, lng) {
     var t = STOP_TAGS[mode] || STOP_TAGS.any, around = '(around:' + t.r + ',' + lat.toFixed(6) + ',' + lng.toFixed(6) + ')';
+    // v169: airports are asked for in a square: with a circle of 15 km the North America server needed over 20 s and gave up (1.4 s with the square). pickStop leaves out the corners
+    if (mode === 'plane') { var bb = bboxFor(lat, lng, t.r); around = '(' + [bb.s, bb.w, bb.n, bb.e].map(function (v) { return v.toFixed(6); }).join(',') + ')'; }
     return '[out:json][timeout:20];(' + t.q.map(function (q) { return q + around + ';'; }).join('') + ');out center tags 60;';
   }
   /* Picks the best real stop: the earlier tag groups in STOP_TAGS win, then the nearest. Returns { name, lat, lng, d } or null. */
@@ -203,6 +205,7 @@
       var la = e.lat !== undefined ? e.lat : e.center && e.center.lat, lo = e.lon !== undefined ? e.lon : e.center && e.center.lon;
       if (la === undefined || !e.tags || !e.tags.name) return;
       var d = Math.hypot((la - lat) * 111320, (lo - lng) * 111320 * Math.cos(lat * Math.PI / 180)), r = rank(e.tags) + (mode === 'plane' && !e.tags.icao ? 0.5 : 0);   // v86: an airport with an ICAO code wins over a nearby airfield without one
+      if (mode === 'plane' && d > t.r + 3000) return;   // v169: a corner of the square (3 km more, as the middle of a big airport lies behind its edge)
       if (!best || r < best.r || (r === best.r && d < best.d)) best = { name: e.tags['name:en'] && mode === 'plane' ? e.tags['name:en'] : e.tags.name, lat: la, lng: lo, d: d, r: r, icao: e.tags.icao || '', iata: e.tags.iata || '' };
     });
     return best;
