@@ -283,18 +283,60 @@
 
   function drawCatchments() {
     var showAll = ui.tool === 'station' || ui.editing;
-    state.stations.forEach(function (s) {
-      var isSel = ui.selStation === s.id;
-      if (!showAll && !isSel) return;
-      var r = catchRadiusFor(s.id) || (MODES.bus.catchM / S.mScale(state, s.y));
-      var p = toScreen(s);
-      ctx.fillStyle = 'rgba(255,255,255,0.05)';
-      ctx.strokeStyle = 'rgba(255,255,255,0.3)';
-      ctx.setLineDash([6, 6]); ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.arc(p.x, p.y, r * V.s, 0, 6.283); ctx.fill(); ctx.stroke();
-      ctx.setLineDash([]);
+    if (!showAll && !ui.selStation) return;
+    // v167: each stop's reach is worked out in one pass over the lines (it was one pass per stop, for every stop in the world, on every frame), and only circles on screen are drawn
+    var best = new Map(), seen = [];
+    state.lines.forEach(function (L) {
+      if (L.stations.length < 2) return;
+      var m = MODES[L.mode].catchM;
+      L.stations.forEach(function (id) { if (!(best.get(id) >= m)) best.set(id, m); });
     });
+    state.stations.forEach(function (s) {
+      var sel = ui.selStation === s.id;
+      if (!showAll && !sel) return;
+      var px = (s.x + OX - V.cx) * V.s + V.w / 2, py = (s.y - V.cy) * V.s + V.h / 2;
+      var r = (best.get(s.id) || MODES.bus.catchM) / S.mScale(state, s.y) * V.s;
+      if (px + r < 0 || py + r < 0 || px - r > V.w || py - r > V.h) return;
+      if (r < 9 && !sel) return;   // hidden behind the stop's own dot
+      seen.push([px, py, r, sel]);
+    });
+    // all of them: thin rings in one go (filled ones piled up into a grey fog over the homes, and were slow). The picked stop keeps its filled, dashed circle.
+    ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(255,255,255,0.3)'; ctx.beginPath();
+    seen.forEach(function (c) { if (c[3]) return; ctx.moveTo(c[0] + c[2], c[1]); ctx.arc(c[0], c[1], c[2], 0, 6.283); });
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.05)'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 6]);
+    seen.forEach(function (c) { if (!c[3]) return; ctx.beginPath(); ctx.arc(c[0], c[1], c[2], 0, 6.283); ctx.fill(); ctx.stroke(); });
+    ctx.setLineDash([]);
   }
+
+  /* v167: names on the map are drawn once into small pictures and reused (outlined text is slow to paint, worst on phones). A few new ones per
+     frame; the others follow on the next frames. */
+  var labels = new Map(), labelPad = null, labelT = 0;
+  function drawLabel(text, x, y, st) {   // st: { key, font, size, line, stroke, fill, left: starts at x (else centred on it) }; y = middle of the text
+    var k = st.key + text, d = sharpness(false), e = labels.get(k);
+    if (e && e.d !== d) { if (e.c.close) e.c.close(); labels.delete(k); e = null; }
+    if (!e) {
+      if (labelT > 4) return;   // ms used for new names in this frame
+      var t0 = performance.now(), pad = Math.ceil(st.line / 2) + 1, off = !!(window.OffscreenCanvas && OffscreenCanvas.prototype.transferToImageBitmap), c = null, g = null;
+      if (off) { try { c = labelPad = labelPad || new OffscreenCanvas(8, 8); g = c.getContext('2d'); } catch (er) { g = null; } }
+      if (!g) { off = false; c = document.createElement('canvas'); g = c.getContext('2d'); }
+      g.font = st.font;
+      var w = Math.ceil(g.measureText(text).width) + pad * 2, h = Math.ceil(st.size * 1.5) + pad * 2;
+      c.width = Math.max(1, Math.round(w * d)); c.height = Math.round(h * d);
+      g.setTransform(d, 0, 0, d, 0, 0); g.font = st.font; g.textAlign = 'left'; g.textBaseline = 'middle'; g.lineJoin = 'round';
+      g.lineWidth = st.line; g.strokeStyle = st.stroke; g.fillStyle = st.fill;
+      g.strokeText(text, pad, h / 2); g.fillText(text, pad, h / 2);
+      e = { c: off ? c.transferToImageBitmap() : c, w: c.width / d, h: h, pad: pad, d: d };
+      if (off) e.w = e.c.width / d;
+      labels.set(k, e);
+      if (labels.size > 700) { var n = 0; labels.forEach(function (o, ok) { if (n++ < 200) { if (o.c.close) o.c.close(); labels.delete(ok); } }); }
+      labelT += performance.now() - t0;
+    }
+    var lx = st.left ? x - e.pad : x - e.w / 2, ly = y - e.h / 2;
+    ctx.drawImage(e.c, Math.round(lx * dpr) / dpr, Math.round(ly * dpr) / dpr, e.w, e.c.height / e.d);
+  }
+  var LB_STOP = { key: 's', font: '600 12px system-ui, sans-serif', size: 12, line: 4, stroke: 'rgba(20,21,23,0.85)', fill: '#E9E9E9', left: true };
+  var LB_LAND = { key: 'l', font: '600 11px system-ui, sans-serif', size: 11, line: 3, stroke: 'rgba(0,0,0,0.75)', fill: '#F4E3B2' };
 
   function freshN(r) { var p = TGGoals.reqProgress(state, r); return p.done ? 'done' : p.text.split(' stops')[0] + ' stops'; }
   /* contract markers and event areas */
@@ -677,10 +719,7 @@
         }
       }
       if (showNames) {
-        ctx.font = '600 12px system-ui, sans-serif'; ctx.textBaseline = 'middle';
-        ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(20,21,23,0.85)'; ctx.lineJoin = 'round';
-        ctx.strokeText(s.name, p.x + r + 7, p.y + 1);
-        ctx.fillStyle = '#E9E9E9'; ctx.fillText(s.name, p.x + r + 7, p.y + 1);
+        drawLabel(s.name, p.x + r + 7, p.y + 1, LB_STOP);
       }
     });
     if (far) [[0, 4.5, '#F2F2F2'], [1, 3.5, '#F2F2F2'], [2, 3.5, '#8a8f95']].forEach(function (k) {
@@ -700,9 +739,9 @@
      - Standing still, a touch screen is painted at most 30 times a second.
      - On a touch screen the map is painted at up to 2x sharpness, and at 1.5x while it moves.
      - If moving is still slow (under about 48 frames a second), on any device, it goes down a step while moving: 1.5x, then 1x. Full sharpness is back 0.2 s after it stops.
-     - During a pinch the lines are laid out again a few times a second instead of on every step, and the glow is stretched until the pinch ends. */
+     - During a pinch the lines are laid out again only after a big change in zoom instead of on every step, and the glow is stretched until the pinch ends. */
   var TOUCH = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-  var pace = { key: '', moved: -1e9, zoomed: -1e9, s: 0, level: TOUCH ? 1 : 0, sum: 0, n: 0, last: 0, laid: 0, was: false };
+  var pace = { key: '', moved: -1e9, zoomed: -1e9, s: 0, level: TOUCH ? 1 : 0, sum: 0, n: 0, last: 0, was: false };
   function sharpness(moving) {
     var d = window.devicePixelRatio || 1;
     if (ui.view.smooth) d = Math.min(d, 1);   // v155: "Smooth" draws the map at normal resolution on sharp (Retina) screens: a quarter of the pixels to fill
@@ -726,7 +765,8 @@
     updateView();
     if (V.s !== ui.lastS) {
       var tn = performance.now();
-      if (!ui.lastS || tn - pace.zoomed > 140 || tn - pace.laid > 250) { ui.lastS = V.s; pace.laid = tn; relayout(); }
+      var zr = V.s / (ui.lastS || V.s);   // v167: during a pinch only when the zoom has changed a lot since; then once more when it ends
+      if (!ui.lastS || tn - pace.zoomed > 140 || zr > 1.8 || zr < 0.55) { ui.lastS = V.s; relayout(); }
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, V.w, V.h);
@@ -734,6 +774,7 @@
     // v111: each layer on its own, so one that fails (a marker, say) can't stop the lines and stations from being drawn
     layer('grid', function () { if (noTiles()) drawGrid(); });
     // v113: everything else once for each copy of the world on screen, so lines and stops show on both sides of 180°
+    labelT = 0;
     var offs = copyOffsets(), hoverCopy = ui.hover ? copyAt(toGame(ui.hover.x, ui.hover.y).x) : 0;
     ui.mainOX = copyAt(V.cx);
     offs.forEach(function (ox, i) {
@@ -1148,17 +1189,17 @@
     if (!ui.view.landmarks || !state.landmarks || !state.landmarks.length || V.s < 0.45) return;
     var big = V.s >= 0.9;
     ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    var lx0 = V.cx - OX - (V.w / 2 + 40) / V.s, lx1 = V.cx - OX + (V.w / 2 + 40) / V.s, ly0 = V.cy - (V.h / 2 + 30) / V.s, ly1 = V.cy + (V.h / 2 + 30) / V.s;
     state.landmarks.forEach(function (l) {
+      if (l.x < lx0 || l.x > lx1 || l.y < ly0 || l.y > ly1) return;   // v167: before anything else: nearly all of them are off screen
       var def = TGOsm.LANDMARK[l.kind]; if (!def) return;
       if (!big && def.w === 0) return;   // universities and hospitals only when zoomed in
       var p = toScreen(l);
-      if (p.x < -40 || p.x > V.w + 40 || p.y < -30 || p.y > V.h + 30) return;
       var spr = emojiSprite(def.icon, big ? 18 : 14);   // v152: drawn once into a small picture and reused (emoji text is slow to paint)
       ctx.globalAlpha = 0.95; ctx.drawImage(spr, p.x - spr.width / (2 * dpr), p.y - spr.height / (2 * dpr), spr.width / dpr, spr.height / dpr);
       if (V.s >= 1.3 || (big && def.w >= 200)) {
-        ctx.font = '600 11px system-ui, sans-serif'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.fillStyle = '#F4E3B2';
         var nm = l.name.length > 26 ? l.name.slice(0, 25) + '…' : l.name;
-        ctx.strokeText(nm, p.x, p.y + 15); ctx.fillText(nm, p.x, p.y + 15);
+        drawLabel(nm, p.x, p.y + 15, LB_LAND);
       }
     });
     ctx.restore();
