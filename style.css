@@ -239,3 +239,5 @@ input.search { width: 100%; box-sizing: border-box; margin-top: 10px; padding: 1
 .sheet > a, .sheet > .fld { flex-shrink: 0; }
 .fld { display: flex; flex-direction: column; gap: 5px; }
 .fld select { width: 100%; height: 42px; border-radius: 10px; border: 1px solid var(--line); background: #2a2c2f; color: inherit; padding: 0 8px; font: inherit; }
+.citylist > .cityrow { content-visibility: auto; contain-intrinsic-size: auto 54px; }   /* v168: rows of long lists are only laid out when scrolled to */
+.lineList > .linecard { content-visibility: auto; contain-intrinsic-size: auto 122px; }

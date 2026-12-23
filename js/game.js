@@ -1554,9 +1554,9 @@
      yourself switches it off for that line; saving an empty name switches it back on. */
   var MODE_TAG = { bus: 'BUS', tram: 'TRAM', lightrail: 'LR', metro: 'M', rail: 'CR', intercity: 'IC', hsr: 'HSR', coach: 'C', ferry: 'F', plane: 'PLANE' };
   function shortName(n) { return String(n || '').replace(/\s*\(.*?\)\s*$/, '').replace(/…$/, '').trim(); }
-  function autoLineName(L) {
+  function autoLineName(L, sm0) {
     var n = L.stations.length; if (n < 2) return null;
-    var sm = S.stationMap(state), loop = S.isLoop(L), a = sm.get(L.stations[0]), b = sm.get(L.stations[loop ? n - 2 : n - 1]);
+    var sm = sm0 || S.stationMap(state), loop = S.isLoop(L), a = sm.get(L.stations[0]), b = sm.get(L.stations[loop ? n - 2 : n - 1]);
     if (!a || !b) return null;
     var tag = '[' + (MODE_TAG[L.mode] || L.mode.toUpperCase()) + '] ', ta = a.town || '', tb = b.town || '', nm;
     if (L.mode === 'plane') nm = (a.icao || a.iata || shortName(ta || a.name)) + ' - ' + (b.icao || b.iata || shortName(tb || b.name));
@@ -1591,7 +1591,7 @@
         if (L.mode === 'plane' && !s0.icao && state.source === 'osm') { autoAsked[id + L.mode] = 1; queueReal(id, 'plane', 'code'); }   // v86: also asks again (once a session) when an earlier lookup found no code
       });
       if (L.keepName && L.name) { if (L.keepName === lineEnds(L)) return; delete L.keepName; }   // v159
-      var nm = autoLineName(L);
+      var nm = autoLineName(L, sm);
       if (nm && nm !== L.name) { L.name = nm; L.autoNamed = true; changed = true; }
     });
     if (changed) { scheduleSave(); if (ui.sheet === 'line' || ui.sheet === 'lines') renderSheet(); renderBanner(); }
@@ -1721,10 +1721,9 @@
       c.stops.push(s); var nr = near[s.id]; if (nr) { c.pop += nr[0]; c.jobs += nr[1]; }
       c.from += from[s.id] || 0; c.to += to[s.id] || 0; c.wait += wait[s.id] || 0;
     });
-    var out = []; map0.forEach(function (c) {
-      var ids = {}; c.stops.forEach(function (s) { ids[s.id] = 1; });
-      c.lines = state.lines.filter(function (L) { return L.stations.length >= 2 && L.stations.some(function (id) { return ids[id]; }); });
-      out.push(c);
+    var out = [], cityOf = {}; map0.forEach(function (c) { c.lines = []; c.stops.forEach(function (s) { cityOf[s.id] = c; }); out.push(c); });
+    state.lines.forEach(function (L) {   // v168: one pass over the lines, not one for each city
+      if (L.stations.length >= 2) L.stations.forEach(function (id) { var c = cityOf[id]; if (c && c.lines[c.lines.length - 1] !== L) c.lines.push(L); });
     });
     return out.sort(function (a, b) { return (b.from + b.to) - (a.from + a.to); });
   }
@@ -2297,8 +2296,8 @@
 
   function sheetStats() {
     var st = state.stats || { riders: 0, revenue: 0, cost: 0, profit: 0, waiting: {}, lines: {} };
-    var cov = st.cov && st.cov.n === state.blocks.length ? st.cov : S.coverage(state), vehicles = 0, km = 0, working = 0;   // v127: from the last calculation
-    state.lines.forEach(function (L) { vehicles += L.vehicles; km += S.lineLenM(state, L) / 1000; if (L.stations.length >= 2) working++; });
+    var cov = st.cov && st.cov.n === state.blocks.length ? st.cov : S.coverage(state), vehicles = 0, km = 0, working = 0, sm0 = S.stationMap(state);   // v127: from the last calculation
+    state.lines.forEach(function (L) { vehicles += L.vehicles; km += S.lineLenM(state, L, sm0) / 1000; if (L.stations.length >= 2) working++; });
     var h = head('Network stats', 'Day ' + state.day);
     h += '<div class="stats">' +
       '<div><b>' + fmt(state.balance) + '</b><span>balance</span></div>' +
@@ -2411,9 +2410,10 @@
      with less than 5% of their real population in the game are topped up to 15% (S.popFloor). Runs when a game opens and when an area
      finishes loading; only the loaded part of a town counts. */
   var pfPlaces = null;
-  function runPopFloor(opening) {
+  function runPopFloor(opening, area) {   // v168: area = the map area that has just loaded: only towns that reach into it
     if (!state || state.source !== 'osm' || !pfPlaces || !state.chunks) return;
-    var st = state, loadedKeys = st.chunks, cand = pfPlaces.filter(function (P) {
+    var st = state, loadedKeys = st.chunks, box = area ? TGOsm.chunkBox(area) : null, cand = pfPlaces.filter(function (P) {
+      if (box) { var q = TGOsm.bboxFor(P.la, P.lo, 20000); if (q.s > box.n || q.n < box.s || q.w > box.e || q.e < box.w) return false; }
       return TGOsm.chunksIn(TGOsm.bboxFor(P.la, P.lo, 20000)).some(function (k) { return loadedKeys[k]; });
     });
     if (!cand.length) return;
@@ -2545,14 +2545,14 @@
   function sheetGoals() {
     var T = window.TGGoals;
     if (!T) return head('Goals', 'Not available');
-    var G = T.ensure(state), m = T.metrics(state), se = T.seasonOf(state.day);
+    var G = T.ensure(state), m = T.viewMetrics(state), se = T.seasonOf(state.day);
     var h = head('Goals and events', 'Day ' + state.day + ' · ' + se.name + ' (' + se.note + ')');
-    var al = T.achList ? T.achList(state) : [], ad = al.filter(function (a) { return a.day; }).length;
+    var ac = T.achCount(state);   // v168: the badges themselves only on their own tab
     var RQ = T.ensureReq ? T.ensureReq(state) : { active: [] };
     h += '<div class="segrow"><button type="button" class="seg' + (ui.goalTab !== 'ach' && ui.goalTab !== 'req' ? ' on' : '') + '" data-act="goaltab" data-id="goals">Goals</button>' +
       '<button type="button" class="seg' + (ui.goalTab === 'req' ? ' on' : '') + '" data-act="goaltab" data-id="req">Requests' + (RQ.active.length ? ' 🏛' + RQ.active.length : '') + '</button>' +
-      '<button type="button" class="seg' + (ui.goalTab === 'ach' ? ' on' : '') + '" data-act="goaltab" data-id="ach">Badges ' + ad + '/' + al.length + '</button></div>';
-    if (ui.goalTab === 'ach') return h + achHtml(T, al);
+      '<button type="button" class="seg' + (ui.goalTab === 'ach' ? ' on' : '') + '" data-act="goaltab" data-id="ach">Badges ' + ac.done + '/' + ac.all + '</button></div>';
+    if (ui.goalTab === 'ach') return h + achHtml(T, T.achList(state));
     if (ui.goalTab === 'req') return h + requestsHtml(T) + requestTownsHtml(T);   // v96: requests have their own tab
     var labels = { build: 'Build', numbers: 'Numbers', contract: 'Contract', challenge: 'Challenge' };
     if (RQ.active.length) h += '<div class="card muted small reqcard" data-act="goaltab" data-id="req" style="cursor:pointer">🏛 ' + RQ.active.length + (RQ.active.length === 1 ? ' city request' : ' city requests') + ' waiting: ' + RQ.active.map(function (r) { return esc(r.town); }).join(', ') + ' ›</div>';
@@ -2699,7 +2699,7 @@
     var v = lv(), st = state.stats || { lines: {} }, fxo = window.TGGoals ? TGGoals.fx(state) : null, q = v.q.trim().toLowerCase();
     var rows = state.lines.map(function (L, i) {
       var ls = st.lines[L.id] || { load: 0, profit: 0, riders: 0 };
-      return { L: L, ls: ls, i: i, km: S.lineLenM(state, L) / 1000, hit: !!(fxo && (fxo.strike[L.id] || (fxo.cap[L.id] || 1) < 1)), work: L.stations.length >= 2, countries: lineCountries(L, sMap) };
+      return { L: L, ls: ls, i: i, km: S.lineLenM(state, L, sMap) / 1000, hit: !!(fxo && (fxo.strike[L.id] || (fxo.cap[L.id] || 1) < 1)), work: L.stations.length >= 2, countries: lineCountries(L, sMap) };
     });
     rows = rows.filter(function (r) {
       if (v.mode !== 'all' && r.L.mode !== v.mode) return false;
@@ -2789,7 +2789,7 @@
     var L = S.lineById(state, ui.selLine);
     if (!L) return '';
     var m = MODES[L.mode], ls = (state.stats && state.stats.lines[L.id]) || { riders: 0, load: 0, profit: 0, cost: 0 };
-    var km = S.lineLenM(state, L) / 1000, lc = S.coverage(state, L.id);
+    var km = S.lineLenM(state, L) / 1000, lc = S.lineReach(state, L.id);
     var h = head('<span class="dot" style="background:' + L.color + '"></span> ' + lineName(L), m.name + ' · ' + S.stopCount(L) + ' stops' + (S.isLoop(L) ? ' · loop' : '') + ' · ' + km.toFixed(1) + ' km', 'lines');
     if (ui.renaming) {
       h += '<div class="renamerow"><input id="lineNameInput" type="text" maxlength="40" placeholder="Empty = automatic name from its ends" value="' + esc(L.name || '') + '" autocomplete="off"><button type="button" class="btn primary" data-act="saverename">Save</button><button type="button" class="btn" data-act="cancelrename">Cancel</button></div>';
@@ -2844,7 +2844,7 @@
     if (!s) return '';
     var serving = state.lines.filter(function (L) { return L.stations.indexOf(s.id) >= 0 && L.stations.length >= 2; });
     var r = catchRadiusFor(s.id) || MODES.bus.catchM / S.mScale(state, s.y), pop = 0, jobs = 0;
-    state.blocks.forEach(function (b) { if (Math.hypot(b.x - s.x, b.y - s.y) <= r) { pop += b.pop; jobs += b.jobs; } });
+    S.blocksAround(state, [{ x: s.x, y: s.y, r: r }]).forEach(function (b) { if (Math.hypot(b.x - s.x, b.y - s.y) <= r) { pop += b.pop; jobs += b.jobs; } });
     var waiting = state.stats && state.stats.waiting[s.id] || 0;
     var h = head(esc(s.name), serving.length ? 'Served by ' + serving.length + (serving.length > 1 ? ' lines' : ' line') : 'No lines yet');
     h += '<div class="chips">' + serving.map(function (L) { return '<button type="button" class="chip chipbtn" data-act="gotoline" data-id="' + L.id + '"><span class="dot" style="background:' + L.color + '"></span>' + lineName(L) + ' ›</button>'; }).join('') + '</div>';   // v89: tap a line to open it
@@ -3585,7 +3585,7 @@
       if (st !== state) return;
       st.chunks[k0] = 1;
       for (var q1 = 0; q1 < 4; q1++) delete st.parts[k0 + '#' + q1];
-      addedAny += 1; runPopFloor(false); finishStats();
+      addedAny += 1; runPopFloor(false, k0); finishStats();
     }).catch(function (e) {
       if (e && e.message === 'skipped') { finishStats(); keys.forEach(function (k) { skippedKeys[k] = true; }); toast('Skipped this area. You can load it later from the Menu.', 3500); return; }
       finishStats();

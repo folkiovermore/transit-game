@@ -420,9 +420,14 @@
   }
   function splitReached(state, m, list) {   // -> { served: [places], missing: [places, nearest to your stops first] }
     var o = { served: [], missing: [] }, st = reachStops(state, m);
-    list.forEach(function (P) {
-      if (cityReached(state, m, P)) return o.served.push(P);
-      var d = Infinity; st.forEach(function (q) { var e = Math.abs(q.s.x - P.x) + Math.abs(q.s.y - P.y); if (e < d) d = e; }); o.missing.push({ P: P, d: d });
+    list.forEach(function (P) {   // v168: one pass for both questions
+      var d = Infinity, hit = false;
+      for (var i = 0; i < st.length; i++) {
+        var q = st[i].s, dx = Math.abs(q.x - P.x), dy = Math.abs(q.y - P.y), e = dx + dy;
+        if (e < d) d = e;
+        if (dx < 6000 && dy < 6000 && distM(state, q, P) <= (st[i].air ? CAPITAL_AIR_M : CITY_M)) { hit = true; break; }
+      }
+      if (hit) o.served.push(P); else o.missing.push({ P: P, d: d });
     });
     o.missing = o.missing.sort(function (a, b) { return a.d - b.d; }).map(function (q) { return q.P; });
     return o;
@@ -1322,8 +1327,20 @@
       return true;
     } };
   }
+  /* v168: the numbers for the Goals panel, kept until something they depend on changes (lines, vehicles, stops, the day's numbers), so opening it
+     or the start of a day does not work everything out again. The daily check itself always uses fresh numbers. */
+  var VIEW = { sig: '', stats: null, m: null }, placesN = 0;
+  function viewSig(state) {
+    var a = [state.seed, state.day, placesN, state.blocks.length, (state.landmarks || []).length, state.wsz];
+    state.lines.forEach(function (L) { a.push(L.id, L.mode, L.vehicles, L.tier, L.branchOf, L.stations.join(',')); });
+    state.stations.forEach(function (s) { a.push(s.id, s.x, s.y, s.cc, s.town, s.name, s.custom, s.real, s.icao); });
+    return a.join('|');
+  }
+  function keepView(state, m) { VIEW = { sig: viewSig(state), stats: state.stats, m: m }; return m; }
+  function viewMetrics(state) { return VIEW.m && VIEW.stats === state.stats && VIEW.sig === viewSig(state) ? VIEW.m : keepView(state, metrics(state)); }
+  function achCount(state) { var n = 0; ACH.forEach(function (a) { if (state.ach && state.ach[a.id]) n++; }); return { done: n, all: ACH.length }; }
   function achList(state) {
-    var m = metrics(state);
+    var m = viewMetrics(state);
     return ACH.map(function (a) {
       var v = a.get ? a.get(state, m) : null;
       return { id: a.id, group: a.group, icon: a.icon, title: a.title, desc: a.get ? DESC[a.group].replace('{n}', big(a.target)) : a.desc, day: state.ach && state.ach[a.id], frac: a.get ? Math.max(0, Math.min(1, v / a.target)) : null, now: v, target: a.target, unit: a.unit };
@@ -1386,6 +1403,7 @@
   var PLACE_BY_NAME = {};
   function normName(x) { return String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, ''); }
   function setPlaces(list, project) {
+    placesN++;
     PLACES = list && list.length ? list : null; PLACE_BY_NAME = {};
     (PLACES || []).forEach(function (P) { var k = normName(P.n); (PLACE_BY_NAME[k] = PLACE_BY_NAME[k] || []).push(P); });
     markSatellites();
@@ -2219,7 +2237,7 @@
   function checkSteps(state, out) {
     var at = 0, ach = null;
     return function () {
-      if (at === 0) { Array.prototype.push.apply(out, checkGoals(state)); at = 1; return false; }
+      if (at === 0) { Array.prototype.push.apply(out, checkGoals(state)); if (LAST_M) keepView(state, LAST_M); at = 1; return false; }
       if (at === 1) { Array.prototype.push.apply(out, checkRequests(state)); ach = achSteps(state, LAST_M); LAST_M = null; at = 2; return false; }
       return ach.next(out);
     };
@@ -2228,7 +2246,7 @@
   S.setHooks({ fx: fx, events: eventsDaily, goals: check });
 
   var api = {
-    ensure: ensureGoals, renameCity: renameCity, check: function (s) { return check(s); }, checkSteps: checkSteps, achList: achList, ACH_GROUPS: GROUPS, checkAch: checkAch, skip: skip, progress: progress, metrics: metrics, fx: fx, seasonOf: seasonOf, SEASONS: SEASONS,
+    ensure: ensureGoals, renameCity: renameCity, check: function (s) { return check(s); }, checkSteps: checkSteps, viewMetrics: viewMetrics, achCount: achCount, achList: achList, ACH_GROUPS: GROUPS, checkAch: checkAch, skip: skip, progress: progress, metrics: metrics, fx: fx, seasonOf: seasonOf, SEASONS: SEASONS,
     activeEvents: activeEvents, ensureReq: ensureReq, reqProgress: reqProgress, reqNearest: reqNearest, SPOT_M: SPOT_M, RETIRE_DAYS: RETIRE_DAYS, LM_M: LM_M, goalDays: goalDays, corridorLegs: corridorLegs, firstOpenLeg: firstOpenLeg, capitalsJoined: capitalsJoined, journeyStep: journeyStep, journeyName: journeyName, abandonJourney: abandonJourney, makeJourney: makeJourney, checkJourney: checkJourney, POI_KINDS: POI_KINDS, netGroups: netGroups, setPlaces: setPlaces, makeLink: makeLink, declineRequest: declineRequest, moodOf: moodOf, makeRequest: makeRequest, checkRequests: checkRequests, spawnEvent: spawnEvent, EVENT_TYPES: EVENT_TYPES, goalDesc: goalDesc, GOAL_TYPES: Object.keys(MAKERS), makeGoal: function (state, key) { return makeGoal(state, key, metrics(state)); }, YEAR: YEAR
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
