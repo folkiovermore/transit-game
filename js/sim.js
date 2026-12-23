@@ -280,6 +280,35 @@
     return out;
   }
 
+  /* v168: an address book of the homes and jobs: which blocks lie in which square of 512 px, so questions about one place look at the squares
+     around it and not at every block in the world. Kept as long as the list of blocks is the same one; new blocks are added at the next question. */
+  var IDX_C = 512, blockIdx = { list: null, n: 0, cells: null };
+  function blockIndex(state) {
+    var I = blockIdx, bl = state.blocks;
+    if (I.list !== bl || bl.length < I.n) { I.list = bl; I.n = 0; I.cells = new Map(); }
+    for (; I.n < bl.length; I.n++) {
+      var b = bl[I.n], k = Math.floor(b.x / IDX_C) * 1e6 + Math.floor(b.y / IDX_C), a = I.cells.get(k);
+      if (a) a.push(b); else I.cells.set(k, [b]);
+    }
+    return I.cells;
+  }
+  function blocksAround(state, spots) {   // the blocks in every square that one of the circles { x, y, r } touches, each once
+    var cells = blockIndex(state), seen = new Set(), out = [];
+    spots.forEach(function (q) {
+      var x1 = Math.floor((q.x + q.r) / IDX_C), y1 = Math.floor((q.y + q.r) / IDX_C);
+      for (var gx = Math.floor((q.x - q.r) / IDX_C); gx <= x1; gx++) for (var gy = Math.floor((q.y - q.r) / IDX_C); gy <= y1; gy++) {
+        var k = gx * 1e6 + gy; if (seen.has(k)) continue; seen.add(k);
+        var a = cells.get(k); if (a) for (var i = 0; i < a.length; i++) out.push(a[i]);
+      }
+    });
+    return out;
+  }
+  function lineReach(state, lineId) {   // residents and jobs near one line's stops (what coverage(state, lineId) says for them)
+    var reach = reachList(state, null, lineId), c = { popReached: 0, jobsReached: 0 };
+    blocksAround(state, reach).forEach(function (b) { if (nearestReach(b, reach) !== null) { c.popReached += b.pop; c.jobsReached += b.jobs; } });
+    return c;
+  }
+
   /* How much of the population and the jobs lie within walking distance of a stop on a working line. */
   function coverage(state, onlyLine) {
     var reach = reachList(state, null, onlyLine), c = { pop: 0, popReached: 0, jobs: 0, jobsReached: 0 };
@@ -691,10 +720,6 @@
     opt = opt || {};
     var low = opt.low || POPFLOOR.low, target = opt.target || POPFLOOR.target, done = state.pfDone || (state.pfDone = {});
     var out = { added: 0, newBlocks: 0, towns: [] };
-    var cell = 2000 / mScale(state, 0), grid = new Map();
-    function gk(x, y) { return Math.floor(x / cell) + ',' + Math.floor(y / cell); }
-    function addToGrid(b) { var k = gk(b.x, b.y), l = grid.get(k); if (!l) grid.set(k, l = []); l.push(b); }
-    state.blocks.forEach(addToGrid);
     places.slice().sort(function (a, b) { return b.p - a.p; }).forEach(function (P) {
       var key = P.cc + '|' + P.n + '|' + Math.round(P.x) + ',' + Math.round(P.y);
       if (done[key]) return;
@@ -707,16 +732,13 @@
       var share = inPts ? pts.length / inPts : 0;
       if (share < POPFLOOR.minShare) return;
       if (share >= 0.999) done[key] = 1;   // all of it is loaded: no need to look again
-      var near = [], have = 0, span = Math.ceil(r / cell) + 1, c0x = Math.floor(P.x / cell), c0y = Math.floor(P.y / cell);
-      for (var i = -span; i <= span; i++) for (var j = -span; j <= span; j++) {
-        var l = grid.get((c0x + i) + ',' + (c0y + j)); if (!l) continue;
-        l.forEach(function (b) { var d = Math.hypot(wrapDx(b.x - P.x, state.wsz), b.y - P.y); if (d <= r) { near.push({ b: b, d: d }); have += b.pop; } });
-      }
+      var near = [], have = 0;   // v168: from the address book of blocks (it was built anew for the whole world after every map area)
+      blocksAround(state, [{ x: P.x, y: P.y, r: r }]).forEach(function (b) { var d = Math.hypot(wrapDx(b.x - P.x, state.wsz), b.y - P.y); if (d <= r) { near.push({ b: b, d: d }); have += b.pop; } });
       var real = P.p * share;
       if (have >= low * real) return;
       var add = target * real - have; if (add <= 0) return;
       if (near.length < 8 * share) {   // next to no data here: new blocks on the loaded part of the grid, denser towards the middle
-        pts.forEach(function (q) { var nb = { x: q.x, y: q.y, pop: 0, jobs: 0 }; state.blocks.push(nb); addToGrid(nb); near.push({ b: nb, d: q.d, fresh: true }); out.newBlocks++; });
+        pts.forEach(function (q) { var nb = { x: q.x, y: q.y, pop: 0, jobs: 0 }; state.blocks.push(nb); near.push({ b: nb, d: q.d, fresh: true }); out.newBlocks++; });
       }
       var wsum = 0; near.forEach(function (o) { o.w = (o.b.pop + 0.3 * o.b.jobs + 50) * (1 - 0.7 * o.d / r); wsum += o.w; });
       if (!(wsum > 0)) return;
@@ -1306,7 +1328,7 @@
   }
 
   var api = {
-    coverage: coverage, mScale: mScale, edgeM: edgeM, wrapX: wrapX, wrapDx: wrapDx, lineLenM: lineLenM, MODES: MODES, MODE_ORDER: MODE_ORDER, BAL: BAL, COLORS: COLORS,
+    coverage: coverage, lineReach: lineReach, blocksAround: blocksAround, mScale: mScale, edgeM: edgeM, wrapX: wrapX, wrapDx: wrapDx, lineLenM: lineLenM, MODES: MODES, MODE_ORDER: MODE_ORDER, BAL: BAL, COLORS: COLORS,
     newState: newState, computeNetwork: computeNetwork, growSteps: growSteps, endDay: endDay, isUnlocked: isUnlocked,
     addStation: addStation, removeStation: removeStation, startLine: startLine, addStopToLine: addStopToLine,
     undoLastStop: undoLastStop, insertStopInLine: insertStopInLine, removeStopFromLine: removeStopFromLine, setVehicles: setVehicles, setVehicleCount: setVehicleCount, deleteLine: deleteLine, reverseLine: reverseLine,
