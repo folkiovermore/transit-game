@@ -729,7 +729,9 @@
     });
     return out;
   }
-  function grow(state, srv) {   // v127: srv = which blocks have a stop in reach, from the last calculation (blocks added since are checked here)
+  function grow(state, srv) { var g = growSteps(state, srv); g.step(0, g.n); g.end(); }
+  /* v166: the same growth in steps, so the page can spread it over several frames: step(from, to) for all of 0..n, then end(). */
+  function growSteps(state, srv) {   // v127: srv = which blocks have a stop in reach, from the last calculation (blocks added since are checked here)
     var r = rng(state);
     var reach = reachList(state);
     // Saves from before the growth ceiling (v50): every block stops growing where it is (cap 0 and jcap 0). Blocks from then on get a ceiling.
@@ -740,7 +742,7 @@
       state.rbg = 1;
     }
     function room(v, cap) { return cap > 0 ? Math.max(0, 1 - v / cap) : 0; }
-    state.blocks.forEach(function (b, bi) {
+    function one(b, bi) {
       if (b.cap === undefined) { b.cap = b.pop * BAL.growthCap; b.jcap = b.jobs * BAL.growthCap; }   // a new block may grow to 4x its size when it appeared
       if (b.cap === 0 && b.jcap === 0) return;   // frozen
       var served = srv && bi < srv.length ? srv[bi] === 1 : nearestReach(b, reach) !== null;
@@ -748,8 +750,11 @@
       // logistic: growth slows as the block nears its ceiling (50% higher ceiling near a working stop)
       b.pop *= 1 + g * room(b.pop, b.cap * bonus);
       b.jobs *= 1 + g * 0.8 * room(b.jobs, b.jcap * bonus);
-    });
-    if (state.blocks.length < BAL.maxBlocks) {
+    }
+    var list = state.blocks;
+    return { n: list.length, step: function (i, to) { for (; i < to; i++) one(list[i], i); }, end: spawn };
+    function spawn() {
+    if (state.blocks.length && state.blocks.length < BAL.maxBlocks) {
       var spawns = 1 + (r() < 0.4 ? 1 : 0);
       for (var s = 0; s < spawns; s++) {
         var total = 0;
@@ -759,6 +764,7 @@
         var ang = r() * Math.PI * 2, d = (150 + r() * 600) / mScale(state, base.y);
         state.blocks.push({ x: base.x + Math.cos(ang) * d, y: base.y + Math.sin(ang) * d, pop: Math.round(40 + r() * 80), jobs: Math.round(10 + r() * 60) });
       }
+    }
     }
   }
 
@@ -779,7 +785,7 @@
     if (HOOKS.events) events = events.concat(HOOKS.events(state) || []);
     if (state.balance < 0) state.negDays += 1; else state.negDays = 0;
     if (state.negDays >= BAL.bankruptDays) { state.over = true; events.push({ type: 'over' }); }
-    grow(state, opts.served || (state.stats && state.stats._served));
+    if (!opts.growLater) grow(state, opts.served || (state.stats && state.stats._served));   // v166: with growLater the page does it in steps (growSteps)
     if (!opts.later) {   // v75: with later, game.js works the new numbers out in the background and checks the goals when they are in
       state.stats = computeNetwork(state);
       if (HOOKS.goals) events = events.concat(HOOKS.goals(state) || []);
@@ -1301,7 +1307,7 @@
 
   var api = {
     coverage: coverage, mScale: mScale, edgeM: edgeM, wrapX: wrapX, wrapDx: wrapDx, lineLenM: lineLenM, MODES: MODES, MODE_ORDER: MODE_ORDER, BAL: BAL, COLORS: COLORS,
-    newState: newState, computeNetwork: computeNetwork, endDay: endDay, isUnlocked: isUnlocked,
+    newState: newState, computeNetwork: computeNetwork, growSteps: growSteps, endDay: endDay, isUnlocked: isUnlocked,
     addStation: addStation, removeStation: removeStation, startLine: startLine, addStopToLine: addStopToLine,
     undoLastStop: undoLastStop, insertStopInLine: insertStopInLine, removeStopFromLine: removeStopFromLine, setVehicles: setVehicles, setVehicleCount: setVehicleCount, deleteLine: deleteLine, reverseLine: reverseLine,
     toggleFlip: toggleFlip, lineById: lineById, stationMap: stationMap, edgeLenPx: edgeLenPx, edgeLenFor: edgeLenFor,

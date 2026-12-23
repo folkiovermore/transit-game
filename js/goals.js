@@ -100,21 +100,22 @@
   }
   /* v75: events at real landmarks you serve (a stop on a working line within LM_M, 500 m since v137). */
   function lmNear(state, kinds) {
-    var sMap = S.stationMap(state), grid = {}, out = [], CELL = LM_M, seen = {};
+    // v166: stops go into every cell their circle touches, so a landmark looks in one cell only (number keys, no text): about 10x faster
+    var sMap = S.stationMap(state), grid = new Map(), out = [], CELL = 256, seen = {}, want = {}, lms = state.landmarks || [];
+    kinds.forEach(function (k) { want[k] = 1; });
     working(state).forEach(function (L) { L.stations.forEach(function (id) {
       if (seen[id]) return; seen[id] = 1;
       var q = sMap.get(id); if (!q) return;
-      var c = LM_M / S.mScale(state, q.y), k = Math.floor(q.x / c) + ',' + Math.floor(q.y / c);
-      (grid[k] || (grid[k] = [])).push(q);
-    }); });
-    (state.landmarks || []).forEach(function (l) {
-      if (kinds.indexOf(l.kind) < 0) return;
-      var c = CELL / S.mScale(state, l.y), cx = Math.floor(l.x / c), cy = Math.floor(l.y / c);
-      for (var gx = cx - 1; gx <= cx + 1; gx++) for (var gy = cy - 1; gy <= cy + 1; gy++) {
-        var list = grid[gx + ',' + gy]; if (!list) continue;
-        for (var i = 0; i < list.length; i++) if (distM(state, list[i], l) <= LM_M) { out.push(l); return; }
+      var r = LM_M / S.mScale(state, q.y) * 1.02, x1 = Math.floor((q.x + r) / CELL), y1 = Math.floor((q.y + r) / CELL);
+      for (var gx = Math.floor((q.x - r) / CELL); gx <= x1; gx++) for (var gy = Math.floor((q.y - r) / CELL); gy <= y1; gy++) {
+        var k = gx * 1e6 + gy, a = grid.get(k); if (a) a.push(q); else grid.set(k, [q]);
       }
-    });
+    }); });
+    for (var n = 0; n < lms.length; n++) {
+      var l = lms[n]; if (!want[l.kind]) continue;
+      var list = grid.get(Math.floor(l.x / CELL) * 1e6 + Math.floor(l.y / CELL)); if (!list) continue;
+      for (var i = 0; i < list.length; i++) if (distM(state, list[i], l) <= LM_M) { out.push(l); break; }
+    }
     return out;
   }
   function lmEvent(kinds, title, text, r, mult, days, season) {
@@ -392,9 +393,11 @@
     function find(a) { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; }
     function join(a, b) { parent[find(a)] = find(b); }
     lines.forEach(function (L) { for (var i = 1; i < L.stations.length; i++) join(L.stations[0], L.stations[i]); });
-    for (var i = 0; i < ids.length; i++) for (var j = i + 1; j < ids.length; j++) {
-      if (find(ids[i]) === find(ids[j])) continue;
-      if (distM(state, sMap.get(ids[i]), sMap.get(ids[j])) <= 15000) join(ids[i], ids[j]);
+    var pts = ids.map(function (id) { var q = sMap.get(id); return { id: id, q: q, x: q.x, y: q.y, lim: 15000 / S.mScale(state, q.y) * 1.001 }; });   // v166: far pairs (nearly all of a million) are left out before anything else
+    for (var i = 0; i < pts.length; i++) for (var j = i + 1, A = pts[i]; j < pts.length; j++) {
+      var B = pts[j], lim = A.lim > B.lim ? A.lim : B.lim, dx = A.x - B.x, dy = A.y - B.y;
+      if (dx > lim || dx < -lim || dy > lim || dy < -lim || find(A.id) === find(B.id)) continue;
+      if (distM(state, A.q, B.q) <= 15000) join(A.id, B.id);
     }
     var roots = {};
     ids.forEach(function (id) { roots[find(id)] = true; });
@@ -1303,16 +1306,21 @@
   var DESC = { mil: 'Serve {n} cities with over a million people', oly: 'Serve {n} cities that hosted the Summer Olympics', bord: '{n} pairs of countries joined by one ground line', metc: 'Metro lines in {n} cities', clin: '{n} ground lines in one city', fly: 'Fly to {n} islands', veh: '{n} vehicles running', req: 'Complete {n} city requests', jour: 'Finish {n} journeys', pax: '{n} passengers carried in total', riders: '{n} riders in one day', profit: '€{n} profit in one day', bal: '€{n} in the bank', lines: '{n} lines running', stops: '{n} stops on working lines', ctry: 'Lines in {n} countries', cont: 'Lines on {n} continents', reach: '{n} people live near a stop', days: 'Reach day {n}', goals: 'Finish {n} goals', gkm: '{n} km of routes on the ground', planes: '{n} plane lines', real: '{n} stops with real names', lms: 'Stops near {n} landmarks' };
   function big(v) { return v >= 1e12 ? (v / 1e12) + ' trillion' : v >= 1e9 ? (v / 1e9) + ' billion' : v >= 1e6 ? (v / 1e6) + ' million' : v >= 1e5 && v % 1000 === 0 ? (v / 1000) + 'k' : num(v); }
   function achDone(state, a, m) { return a.test ? !!a.test(state, m) : a.get(state, m) >= a.target; }
-  function checkAch(state, m) {
+  function checkAch(state, m) { var a = achSteps(state, m), out = []; while (!a.next(out)) { /* all in one go */ } return out; }
+  function achSteps(state, m) {   // v166: next(out) looks at one more badge; true when all are done
     m = m || metrics(state);
-    var first = !state.ach, out = [], n = 0;
+    var first = !state.ach, n = 0, i = 0;
     if (!state.ach) state.ach = {};
-    ACH.forEach(function (a) {
-      if (state.ach[a.id]) return;
-      if (achDone(state, a, m)) { state.ach[a.id] = state.day; n++; if (!first) out.push({ type: 'ach', ach: a }); }
-    });
-    if (first && n) out.push({ type: 'achBulk', count: n });
-    return out;
+    return { next: function (out) {
+      while (i < ACH.length && state.ach[ACH[i].id]) i++;
+      if (i < ACH.length) {
+        var a = ACH[i++];
+        if (achDone(state, a, m)) { state.ach[a.id] = state.day; n++; if (!first) out.push({ type: 'ach', ach: a }); }
+        return false;
+      }
+      if (first && n) out.push({ type: 'achBulk', count: n });
+      return true;
+    } };
   }
   function achList(state) {
     var m = metrics(state);
@@ -1489,8 +1497,8 @@
     });
     var linked = 0;
     airports.forEach(function (a) {
-      var ls = 0;
-      ground.forEach(function (L) { if (L.stations.some(function (id) { var o = sMap.get(id); return o && distM(state, o, a.s) <= AIR_LINK_M; })) ls++; });
+      var ls = 0, lim = AIR_LINK_M / S.mScale(state, a.s.y) * 1.02;   // v166: far stops are left out before the exact distance
+      ground.forEach(function (L) { if (L.stations.some(function (id) { var o = sMap.get(id); return o && Math.abs(o.x - a.s.x) < lim && Math.abs(o.y - a.s.y) < lim && distM(state, o, a.s) <= AIR_LINK_M; })) ls++; });
       if (ls >= 2) linked++;
     });
     var par = {};   // domestic flights: airports of one country joined by flights inside it
@@ -2207,10 +2215,20 @@
   var checkGoals = check;
   check = function (state) { var out = checkGoals(state); out = out.concat(checkRequests(state)); out = out.concat(checkAch(state, LAST_M)); LAST_M = null; return out; };
 
+  /* v166: the same daily check in steps, for the page: call the function it returns once per slice of time until it says true; what happened is added to out. */
+  function checkSteps(state, out) {
+    var at = 0, ach = null;
+    return function () {
+      if (at === 0) { Array.prototype.push.apply(out, checkGoals(state)); at = 1; return false; }
+      if (at === 1) { Array.prototype.push.apply(out, checkRequests(state)); ach = achSteps(state, LAST_M); LAST_M = null; at = 2; return false; }
+      return ach.next(out);
+    };
+  }
+
   S.setHooks({ fx: fx, events: eventsDaily, goals: check });
 
   var api = {
-    ensure: ensureGoals, renameCity: renameCity, check: function (s) { return check(s); }, achList: achList, ACH_GROUPS: GROUPS, checkAch: checkAch, skip: skip, progress: progress, metrics: metrics, fx: fx, seasonOf: seasonOf, SEASONS: SEASONS,
+    ensure: ensureGoals, renameCity: renameCity, check: function (s) { return check(s); }, checkSteps: checkSteps, achList: achList, ACH_GROUPS: GROUPS, checkAch: checkAch, skip: skip, progress: progress, metrics: metrics, fx: fx, seasonOf: seasonOf, SEASONS: SEASONS,
     activeEvents: activeEvents, ensureReq: ensureReq, reqProgress: reqProgress, reqNearest: reqNearest, SPOT_M: SPOT_M, RETIRE_DAYS: RETIRE_DAYS, LM_M: LM_M, goalDays: goalDays, corridorLegs: corridorLegs, firstOpenLeg: firstOpenLeg, capitalsJoined: capitalsJoined, journeyStep: journeyStep, journeyName: journeyName, abandonJourney: abandonJourney, makeJourney: makeJourney, checkJourney: checkJourney, POI_KINDS: POI_KINDS, netGroups: netGroups, setPlaces: setPlaces, makeLink: makeLink, declineRequest: declineRequest, moodOf: moodOf, makeRequest: makeRequest, checkRequests: checkRequests, spawnEvent: spawnEvent, EVENT_TYPES: EVENT_TYPES, goalDesc: goalDesc, GOAL_TYPES: Object.keys(MAKERS), makeGoal: function (state, key) { return makeGoal(state, key, metrics(state)); }, YEAR: YEAR
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
