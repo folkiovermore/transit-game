@@ -1306,14 +1306,59 @@
     } catch (e) { calc.w = null; calc.ok = false; }
   }
   var CALC_SKIP = { blocks: 1, history: 1, goals: 1, landmarks: 1, lmDone: 1, chunks: 1, parts: 1, ach: 1, stats: 1 };
-  function sendCalc() {
-    var st = state, n = st.blocks.length, a = new Float64Array(n * 4), slim = {};
-    for (var i = 0; i < n; i++) { var b = st.blocks[i]; a[i * 4] = b.x; a[i * 4 + 1] = b.y; a[i * 4 + 2] = b.pop; a[i * 4 + 3] = b.jobs; }
-    Object.keys(st).forEach(function (k) { if (!CALC_SKIP[k]) slim[k] = st[k]; });
-    calc.busy = true; calc.forState = st; calc.seq++;
+  /* v166: long work in short slices, so the map keeps moving: go() does a little and returns true when it is finished; about 5 ms of it at a
+     time, then the page gets a turn. */
+  var sliceCh = typeof MessageChannel !== 'undefined' ? new MessageChannel() : null, sliceQ = [];
+  if (sliceCh) sliceCh.port1.onmessage = function () { var f = sliceQ.shift(); if (f) f(); };
+  function sliced(go, done) {
+    function run() {
+      var t0 = performance.now(), end = false;
+      while (!(end = go()) && performance.now() - t0 < 5) { /* go on */ }
+      if (end) done(); else wait();
+    }
+    function wait() {   // after the next frame is painted; a hidden page has no frames, so there it just goes on
+      if (document.hidden || !sliceCh) { setTimeout(run, 0); return; }
+      var ran = false, once = function () { if (!ran) { ran = true; run(); } };
+      requestAnimationFrame(function () { sliceQ.push(once); sliceCh.port2.postMessage(0); });
+      setTimeout(once, 120);
+    }
+    wait();
+  }
+  var SLICE_N = 4000;   // blocks per go
+  /* Copies the blocks into numbers, w per block, in slices. Blocks that were added meanwhile (a map area that loaded) are added at the end; if the
+     list was replaced, it starts again, in one go. */
+  function packBlocks(st, w, put, now, done) {
+    var list = st.blocks, n = list.length, a = new Float64Array(n * w), i = 0;
+    function finish() {
+      if (st.blocks !== list || st.blocks.length < n) { list = st.blocks; n = list.length; a = new Float64Array(n * w); i = 0; }
+      else if (list.length > n) { var more = new Float64Array(list.length * w); more.set(a); a = more; n = list.length; }
+      for (; i < n; i++) put(a, i * w, list[i], i);
+      done(a);
+    }
+    if (now) { finish(); return; }
+    sliced(function () { for (var to = Math.min(n, i + SLICE_N); i < to; i++) put(a, i * w, list[i], i); return i >= n; }, finish);
+  }
+  function putCalc(a, o, b) { a[o] = b.x; a[o + 1] = b.y; a[o + 2] = b.pop; a[o + 3] = b.jobs; }
+  function sendCalc(growFirst) {
+    var st = state, seq = ++calc.seq;
+    calc.busy = true; calc.forState = st;
     clearTimeout(calc.timer);
+    function gone() {   // another game was opened meanwhile, or the worker failed
+      if (seq !== calc.seq || !calc.ok) return true;
+      if (st === state) return false;
+      calc.busy = false; calc.cbs = []; if (calc.again && state) { calc.again = false; sendCalc(); }
+      return true;
+    }
+    function pack() { if (!gone()) packBlocks(st, 4, putCalc, false, function (a) { if (!gone()) postCalc(st, seq, a); }); }
+    if (!growFirst) { pack(); return; }
+    var g = S.growSteps(st, st.stats && st.stats._served), i = 0;   // the homes and jobs of the new day
+    sliced(function () { if (st !== state) return true; var to = Math.min(g.n, i + SLICE_N); g.step(i, to); i = to; return i >= g.n; }, function () { if (st === state) g.end(); pack(); });
+  }
+  function postCalc(st, seq, a) {
+    var slim = {};
+    Object.keys(st).forEach(function (k) { if (!CALC_SKIP[k]) slim[k] = st[k]; });
     calc.timer = setTimeout(function () { if (calc.busy) calcFallback(); }, 25000);
-    try { calc.w.postMessage({ seq: calc.seq, state: slim, blocks: a }, [a.buffer]); }
+    try { calc.w.postMessage({ seq: seq, state: slim, blocks: a }, [a.buffer]); }
     catch (e) { calcFallback(); }
   }
   function calcFallback() {   // the worker is not usable: from now on calculate here
@@ -1326,7 +1371,7 @@
     var d = ev.data;
     if (d.seq !== calc.seq) return;
     clearTimeout(calc.timer); calc.busy = false;
-    if (calc.forState !== state) { calc.cbs = []; return; }
+    if (calc.forState !== state) { calc.cbs = []; if (calc.again && state) { calc.again = false; sendCalc(); } return; }
     if (d.error) { calcFallback(); return; }
     calc.lastMs = d.ms;
     if (calc.again) { calc.again = false; sendCalc(); return; }   // something changed while it was working: do it again with the latest network
@@ -1342,12 +1387,12 @@
     if (ui.sheet !== 'none' && !(ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName))) renderSheet();
   }
   /* Asks for fresh numbers; then() runs once they are in. */
-  function requestStats(then) {
+  function requestStats(then, growFirst) {
     if (then) calc.cbs.push(then);
     if (!state) return;
     if (!calc.ok) { state.stats = S.computeNetwork(state); calcDone(); return; }
-    if (calc.busy) { calc.again = true; return; }
-    sendCalc();
+    if (calc.busy) { calc.again = true; return; }   // (a day only ends when it is not busy, so growFirst never gets lost here)
+    sendCalc(growFirst);
   }
 
   /* ---------- state changes ---------- */
@@ -1386,10 +1431,14 @@
   }
 
   function dayEnd() {
-    var events = S.endDay(state, { later: calc.ok });
+    var st = state, later = calc.ok && !calc.busy, events = S.endDay(state, { later: calc.ok, growLater: later });
     handleEvents(events); undoMark();
     if (state.balance < 0 && !state.over) toast('You are in debt. ' + (BAL.bankruptDays - state.negDays) + ' more day(s) and you go bankrupt', 4200);
-    if (calc.ok) requestStats(function () { if (window.TGGoals) handleEvents(TGGoals.check(state)); undoMark(); daySave(); });   // the new day's numbers come from the worker, then the goals are checked
+    if (calc.ok) requestStats(function () {
+      if (!window.TGGoals) { daySave(); return; }
+      var out = [], step = TGGoals.checkSteps(st, out);   // v166: goals, requests and badges a few at a time
+      sliced(function () { return st !== state || step(); }, function () { if (st === state) { handleEvents(out); undoMark(); updateHud(); daySave(); } });
+    }, later);   // the new day's numbers come from the worker, then the goals are checked
     else daySave();
     updateHud(); renderSheet();
   }
@@ -2950,17 +2999,32 @@
 
   /* ---------- save / load ---------- */
   var lastSnap = 0, saveFailed = false;
-  function save() {
+  var savingNow = null;   // the save being packed
+  function save(atOnce) {   // atOnce: the page is being left, no time for slices
     if (!state) return Promise.resolve();
     lastSaveAt = Date.now(); if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     var c = map.getCenter(), data = { state: state, view: { lat: c.lat, lng: c.lng, zoom: map.getZoom() }, dayProg: ui.dayProg, savedAt: Date.now() }, day = state.day;
     pendingAt = data.savedAt;
-    return packRaw(data).then(function (raw) { if (raw) return storeRaw(raw, day, data.savedAt); }, function () { /* could not pack: try again at the next save */ });
+    var snap = Date.now() - lastSnap > 5 * 60 * 1000;
+    var p = packRaw(data, atOnce === true, snap ? day : null).then(function (r) {
+      if (!r) return;
+      if (r.stored) {   // v166: the worker has already written it
+        baseAt = data.savedAt; ui.lastSaved = Date.now(); saveFailed = false; if (snap) lastSnap = Date.now();
+        if (ui.sheet === 'save') renderSheet();
+        return;
+      }
+      if (r.newer) return r.newer;
+      return storeRaw(r.raw, day, data.savedAt);
+    }, function () { /* could not pack: try again at the next save */ });
+    if (savingNow && savingNow.data === data) savingNow.p = p;
+    return p;
   }
   /* v152: the save text is built in js/saveworker.js, so the map does not freeze for half a second at every save of a big world.
      If the worker cannot be used, it is built here as before. */
   var packW = { w: null, ok: true, seq: 0, wait: {} };
-  function packRaw(data) {
+  /* v166: the blocks are copied in slices, and the worker also writes the text to storage itself (25 MB and more coming back to the page and
+     going out again froze the map twice). -> { stored } or, if it could not write, { raw }, { newer: promise } when a newer save took over. */
+  function packRaw(data, now, snapDay) {
     if (packW.ok && !packW.w) {
       try {
         packW.w = new Worker('js/saveworker.js');
@@ -2968,22 +3032,26 @@
         packW.w.onerror = function () { packW.ok = false; packW.w = null; var w = packW.wait; packW.wait = {}; Object.keys(w).forEach(function (k) { w[k]({ error: 'worker failed' }); }); };
       } catch (e) { packW.ok = false; packW.w = null; }
     }
-    function here() { try { return Promise.resolve(JSON.stringify(packData(data))); } catch (e) { return Promise.reject(e); } }
+    function here() { try { return Promise.resolve({ raw: JSON.stringify(packData(data)) }); } catch (e) { return Promise.reject(e); } }
     if (!packW.ok || !packW.w) return here();
-    var st = data.state, n = st.blocks.length, a = new Float64Array(n * 6), lm = [], ps = {}, k;
-    for (var i = 0; i < n; i++) {
-      var b = st.blocks[i], o = i * 6;
+    var st = data.state, me = savingNow = { data: data, p: null }, lm = [];
+    function put(a, o, b, i) {
+      if (!i) lm = [];
+      if (b.lm) lm.push(i, b.lm);
       a[o] = b.x; a[o + 1] = b.y; a[o + 2] = b.pop; a[o + 3] = b.jobs;
       a[o + 4] = b.cap === undefined ? NaN : +b.cap; a[o + 5] = b.jcap === undefined ? NaN : +b.jcap;
-      if (b.lm) lm.push(i, b.lm);
     }
-    for (k in st) if (k !== 'blocks' && k !== 'landmarks') ps[k] = st[k];
-    var head = {}; for (k in data) if (k !== 'state') head[k] = data[k]; head.state = ps;
-    var seq = ++packW.seq;
     return new Promise(function (resolve) {
-      packW.wait[seq] = function (d) { if (d.error) here().then(resolve, function () { resolve(null); }); else resolve(d.raw); };
-      try { packW.w.postMessage({ seq: seq, head: head, blocks: a, lm: lm, landmarks: st.landmarks || null }, [a.buffer]); }
-      catch (e) { delete packW.wait[seq]; packW.ok = false; here().then(resolve, function () { resolve(null); }); }
+      packBlocks(st, 6, put, now, function (a) {
+        if (savingNow !== me) { resolve({ newer: savingNow && savingNow.p }); return; }   // a newer save has started: this one must not land after it
+        savingNow = null;
+        var ps = {}, head = {}, k, seq = ++packW.seq;
+        for (k in st) if (k !== 'blocks' && k !== 'landmarks') ps[k] = st[k];
+        for (k in data) if (k !== 'state') head[k] = data[k]; head.state = ps;
+        packW.wait[seq] = function (d) { if (d.error) here().then(resolve, function () { resolve(null); }); else resolve(d); };
+        try { packW.w.postMessage({ seq: seq, head: head, blocks: a, lm: lm, landmarks: st.landmarks || null, snapDay: snapDay }, [a.buffer]); }
+        catch (e) { delete packW.wait[seq]; packW.ok = false; here().then(resolve, function () { resolve(null); }); }
+      });
     });
   }
   function storeRaw(raw, day, at) {
@@ -3695,8 +3763,8 @@
       if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z') && !e.shiftKey) { e.preventDefault(); doUndo(); }
       else if ((e.ctrlKey || e.metaKey) && (((e.key === 'z' || e.key === 'Z') && e.shiftKey) || e.key === 'y' || e.key === 'Y')) { e.preventDefault(); doRedo(); }   // v130
     });
-    window.addEventListener('pagehide', function () { quickSave(); save(); });
-    document.addEventListener('visibilitychange', function () { if (document.hidden) { quickSave(); save(); } });
+    window.addEventListener('pagehide', function () { quickSave(); save(true); });
+    document.addEventListener('visibilitychange', function () { if (document.hidden) { quickSave(); save(true); } });
 
     $('tileKey').value = getTileKey();
     function applyKey() {
