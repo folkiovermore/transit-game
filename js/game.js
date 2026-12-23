@@ -147,11 +147,14 @@
     return blockGrid;
   }
   var HT = 512, HEAT_PX = 6e6, HEAT_MS = 6;   // tile size in its own pixels; work allowed per frame: pixels painted, milliseconds
-  var heat = { st: null, s: 0, q: 0, tiles: new Map(), old: null, oldS: 0, spare: [] };
-  function heatDrop(m) { if (m) m.forEach(function (t) { if (heat.spare.length < 40) heat.spare.push(t.c); }); }
+  var heat = { st: null, s: 0, q: 0, tiles: new Map(), old: null, oldS: 0 }, heatPad = null;
+  function heatFree(t) { if (t.c && t.c.close) t.c.close(); t.c = null; }
+  function heatDrop(m) { if (m) m.forEach(heatFree); }
   function paintHeatTile(t, i, j) {   // returns how many pixels of glow it painted
-    var c = t.c = t.c || heat.spare.pop() || document.createElement('canvas');
-    if (c.width !== HT || c.height !== HT) { c.width = HT; c.height = HT; }
+    // v165: all tiles are painted on one canvas and kept as plain pictures: phones allow only so many fast canvases at once
+    var off = !!(window.OffscreenCanvas && OffscreenCanvas.prototype.transferToImageBitmap), c;
+    if (off) { try { c = heatPad = heatPad || new OffscreenCanvas(HT, HT); if (!c.getContext('2d')) off = false; } catch (e) { off = false; } }
+    if (!off) { c = t.c && t.c.getContext ? t.c : document.createElement('canvas'); if (c.width !== HT) { c.width = HT; c.height = HT; } }
     var hc = c.getContext('2d'), k = V.s * heat.q, side = HT / k, x0 = i * side, y0 = j * side, pad = 90 / V.s;
     hc.setTransform(1, 0, 0, 1, 0, 0); hc.globalCompositeOperation = 'source-over'; hc.globalAlpha = 1; hc.clearRect(0, 0, HT, HT);
     hc.globalCompositeOperation = 'lighter';
@@ -166,13 +169,14 @@
     });
     else for (var gx = gx0; gx <= gx1; gx++) for (var gy = gy0; gy <= gy1; gy++) { var a = I.g.get(gx + ',' + gy); if (a) cell(a); }
     t.day = state.day; t.n = state.blocks.length; t.any = px > 0;
+    if (off) { heatFree(t); if (t.any) t.c = c.transferToImageBitmap(); } else t.c = c;
     return px;
   }
   function drawBlocks() {
     if (!ui.showDemand) return;
     if (ui.view.chunks) drawChunks();
     var q = Math.min(dpr, 1);   // a glow is soft anyway: on sharp screens it is painted at normal resolution and stretched
-    if (heat.st !== state || heat.q !== q) { heatDrop(heat.tiles); heatDrop(heat.old); heat = { st: state, s: V.s, q: q, tiles: new Map(), old: null, oldS: 0, spare: heat.spare }; }
+    if (heat.st !== state || heat.q !== q) { heatDrop(heat.tiles); heatDrop(heat.old); heat = { st: state, s: V.s, q: q, tiles: new Map(), old: null, oldS: 0 }; }
     if (heat.s !== V.s) {
       var ready = 0; heat.tiles.forEach(function (t) { if (t.day !== undefined) ready++; });
       if (ready || !heat.old) { heatDrop(heat.old); heat.old = heat.tiles; heat.oldS = heat.s; } else heatDrop(heat.tiles);
@@ -184,7 +188,7 @@
       var t = heat.tiles.get(i + ',' + j), on = i >= i0 && i <= i1 && j >= j0 && j <= j1;
       if (!t || t.day !== state.day || t.n !== state.blocks.length) todo.push({ i: i, j: j, t: t, p: (t ? 100 : 0) + (on ? 0 : 1000) + Math.hypot(i - ci, j - cj) });   // missing on screen, then out of date, then the ring just outside
     }
-    if (todo.length) {
+    if (todo.length && !(heat.old && performance.now() - pace.zoomed < 140)) {   // v165: not in the middle of a pinch: the old tiles are stretched until it ends
       todo.sort(function (a, b) { return a.p - b.p; });
       var t0 = performance.now(), px = 0;
       for (var n = 0; n < todo.length; n++) {
@@ -193,7 +197,7 @@
         px += paintHeatTile(d.t, d.i, d.j);
       }
       var keep = (i1 - i0 + 3) * (j1 - j0 + 3) * copyOffsets().length + 12;
-      if (heat.tiles.size > keep) heat.tiles.forEach(function (t, k) { if (heat.tiles.size > keep && (t.i < i0 - 1 || t.i > i1 + 1 || t.j < j0 - 1 || t.j > j1 + 1)) { heat.tiles.delete(k); if (heat.spare.length < 40) heat.spare.push(t.c); } });
+      if (heat.tiles.size > keep) heat.tiles.forEach(function (t, k) { if (heat.tiles.size > keep && (t.i < i0 - 1 || t.i > i1 + 1 || t.j < j0 - 1 || t.j > j1 + 1)) { heat.tiles.delete(k); heatFree(t); } });
     }
     ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = 'lighter';
     var gaps = false;
@@ -692,9 +696,38 @@
     }
   }
 
+  /* v165: phones have a lot of pixels (a Pixel 8 Pro about 4 million, 120 times a second), and all of them were painted on every frame.
+     - Standing still, a touch screen is painted at most 30 times a second.
+     - On a touch screen the map is painted at up to 2x sharpness, and at 1.5x while it moves.
+     - If moving is still slow (under about 48 frames a second), on any device, it goes down a step while moving: 1.5x, then 1x. Full sharpness is back 0.2 s after it stops.
+     - During a pinch the lines are laid out again a few times a second instead of on every step, and the glow is stretched until the pinch ends. */
+  var TOUCH = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+  var pace = { key: '', moved: -1e9, zoomed: -1e9, s: 0, level: TOUCH ? 1 : 0, sum: 0, n: 0, last: 0, laid: 0, was: false };
+  function sharpness(moving) {
+    var d = window.devicePixelRatio || 1;
+    if (ui.view.smooth) d = Math.min(d, 1);   // v155: "Smooth" draws the map at normal resolution on sharp (Retina) screens: a quarter of the pixels to fill
+    if (TOUCH) d = Math.min(d, 2);
+    return moving && pace.level ? Math.min(d, pace.level === 1 ? 1.5 : 1) : d;
+  }
+  function paceFrame(now, gap) {   // true = paint this frame
+    var c = map.getCenter(), z = map.getZoom(), key = c.lat + '|' + c.lng + '|' + z, moved = key !== pace.key;
+    if (z !== pace.s) { if (pace.s) pace.zoomed = now; pace.s = z; }
+    if (moved) { pace.key = key; pace.moved = now; }
+    var moving = now - pace.moved < 200;
+    if (moving && pace.was && moved) {
+      if (gap < 400) { pace.sum += gap; pace.n++; }   // longer gaps are something else (a day ending, a save)
+      if (pace.n >= 12) { if (pace.sum / pace.n > 21 && pace.level < 2 && sharpness(true) > 1) pace.level++; pace.sum = pace.n = 0; }
+    }
+    pace.was = moving;
+    if (sharpness(moving) !== dpr) { resizeCanvas(moving); return true; }
+    return moving || !TOUCH || now - pace.last > 31;
+  }
   function draw(dt) {
     updateView();
-    if (V.s !== ui.lastS) { ui.lastS = V.s; relayout(); }
+    if (V.s !== ui.lastS) {
+      var tn = performance.now();
+      if (!ui.lastS || tn - pace.zoomed > 140 || tn - pace.laid > 250) { ui.lastS = V.s; pace.laid = tn; relayout(); }
+    }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, V.w, V.h);
     if (!state) return;
@@ -727,9 +760,8 @@
     }
   }
 
-  function resizeCanvas() {
-    dpr = window.devicePixelRatio || 1;
-    if (ui.view.smooth) dpr = Math.min(dpr, 1);   // v155: "Smooth" draws the map at normal resolution on sharp (Retina) screens: a quarter of the pixels to fill
+  function resizeCanvas(moving) {
+    dpr = sharpness(moving === true);
     var sz = map.getSize();
     canvas.width = Math.round(sz.x * dpr); canvas.height = Math.round(sz.y * dpr);
     canvas.style.width = sz.x + 'px'; canvas.style.height = sz.y + 'px';
@@ -3561,16 +3593,17 @@
   }
 
   /* ---------- main loop ---------- */
-  var lastT = performance.now(), saveAcc = 0;
+  var lastT = performance.now(), saveAcc = 0, drawDt = 0;
   function frame(now) {
-    var dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
+    var dtRaw = now - lastT, dt = Math.min(0.1, dtRaw / 1000); lastT = now;
     if (state && !state.over && ui.speed > 0 && $('start').className.indexOf('hidden') >= 0) {
       ui.dayProg += dt * ui.speed / DAY_SEC;
       if (ui.dayProg >= 1) { if (calc.busy) ui.dayProg = 0.999; else { ui.dayProg = 0; dayEnd(); } }   // wait for the background calculation before the day closes
       $('dayBar').style.width = Math.round(ui.dayProg * 100) + '%';
       saveAcc += dt; if (saveAcc > 20) { saveAcc = 0; quickSave(); }   // v158: only the quick save; this made a full save every 20 s, so the 3 minutes of v128 never applied
     }
-    draw(state && ui.speed > 0 && $('start').className.indexOf('hidden') >= 0 ? dt : 0);
+    drawDt += dt;
+    if (paceFrame(now, dtRaw)) { draw(state && ui.speed > 0 && $('start').className.indexOf('hidden') >= 0 ? drawDt : 0); drawDt = 0; pace.last = now; }
     requestAnimationFrame(frame);
   }
 
