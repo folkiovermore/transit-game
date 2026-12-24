@@ -281,31 +281,63 @@
     return st ? best / S.mScale(state, st.y) : 0;
   }
 
-  function drawCatchments() {
-    var showAll = ui.tool === 'station' || ui.editing;
-    if (!showAll && !ui.selStation) return;
-    // v167: each stop's reach is worked out in one pass over the lines (it was one pass per stop, for every stop in the world, on every frame), and only circles on screen are drawn
-    var best = new Map(), seen = [];
+  function reachMetres() {   // stop id -> its reach in metres: the widest of its lines
+    var best = new Map();
     state.lines.forEach(function (L) {
       if (L.stations.length < 2) return;
       var m = MODES[L.mode].catchM;
       L.stations.forEach(function (id) { if (!(best.get(id) >= m)) best.set(id, m); });
     });
+    return best;
+  }
+  /* v170: the thin reach rings of all stops, while a line is built: painted once into a picture a bit larger than the screen, which then moves and
+     grows with the map. It is painted again after a change (relayout makes a new gfx), when the map comes to rest at another zoom, or when it no longer
+     fills the screen. They used to be painted on every frame. */
+  var ringPics = {};   // by copy of the world
+  function drawRings() {
+    var P = ringPics[OX], now = performance.now(), k = P ? V.s / P.s : 1;
+    function place() { k = V.s / P.s; return { x: (P.cx - V.cx) * V.s + V.w / 2 - P.w * k / 2, y: (P.cy - V.cy) * V.s + V.h / 2 - P.h * k / 2 }; }
+    var ok = P && P.gfx === gfx && P.st === state && P.ox === OX && P.n === state.stations.length, q;
+    if (ok) {
+      q = place();
+      var fills = q.x <= 0.5 && q.y <= 0.5 && q.x + P.w * k >= V.w - 0.5 && q.y + P.h * k >= V.h - 0.5;
+      if (pace.was ? (!fills || k > 2.5) && now - P.t > 200 : !fills || Math.abs(k - 1) > 0.001) ok = false;
+    }
+    if (!ok) {
+      var m = TOUCH ? 1.5 : 1.2, w = Math.ceil(V.w * m), h = Math.ceil(V.h * m), d = Math.min(sharpness(false), Math.sqrt(6e6 / (w * h))), c = P ? P.c : document.createElement('canvas');
+      if (c.width !== Math.round(w * d) || c.height !== Math.round(h * d)) { c.width = Math.round(w * d); c.height = Math.round(h * d); }
+      var g = c.getContext('2d'), best = reachMetres();
+      g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, c.width, c.height); g.setTransform(d, 0, 0, d, 0, 0);
+      g.lineWidth = 1; g.strokeStyle = 'rgba(255,255,255,0.3)';
+      state.stations.forEach(function (s) {
+        if (ui.selStation === s.id) return;
+        var x = (s.x + OX - V.cx) * V.s + w / 2, y = (s.y - V.cy) * V.s + h / 2, r = (best.get(s.id) || MODES.bus.catchM) / S.mScale(state, s.y) * V.s;
+        if (r < 9 || x + r < 0 || y + r < 0 || x - r > w || y - r > h) return;   // under 9: hidden behind the stop's own dot
+        g.beginPath(); g.arc(x, y, r, 0, 6.283); g.stroke();
+      });
+      P = ringPics[OX] = { c: c, gfx: gfx, st: state, ox: OX, n: state.stations.length, cx: V.cx, cy: V.cy, s: V.s, w: w, h: h, t: now };
+      q = place();
+    }
+    if (Math.abs(k - 1) < 0.001) { q.x = Math.round(q.x * dpr) / dpr; q.y = Math.round(q.y * dpr) / dpr; }
+    ctx.drawImage(P.c, q.x, q.y, P.w * k, P.h * k);
+  }
+
+  function drawCatchments() {
+    var showAll = ui.tool === 'station' || ui.editing;
+    if (!showAll) ringPics = {};
+    if (!showAll && !ui.selStation) return;
+    if (showAll) drawRings();
+    if (!ui.selStation) return;
+    var best = reachMetres(), seen = [];
     state.stations.forEach(function (s) {
-      var sel = ui.selStation === s.id;
-      if (!showAll && !sel) return;
+      if (ui.selStation !== s.id) return;
       var px = (s.x + OX - V.cx) * V.s + V.w / 2, py = (s.y - V.cy) * V.s + V.h / 2;
       var r = (best.get(s.id) || MODES.bus.catchM) / S.mScale(state, s.y) * V.s;
       if (px + r < 0 || py + r < 0 || px - r > V.w || py - r > V.h) return;
-      if (r < 9 && !sel) return;   // hidden behind the stop's own dot
-      seen.push([px, py, r, sel]);
+      seen.push([px, py, r]);
     });
-    // all of them: thin rings in one go (filled ones piled up into a grey fog over the homes, and were slow). The picked stop keeps its filled, dashed circle.
-    ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(255,255,255,0.3)'; ctx.beginPath();
-    seen.forEach(function (c) { if (c[3]) return; ctx.moveTo(c[0] + c[2], c[1]); ctx.arc(c[0], c[1], c[2], 0, 6.283); });
-    ctx.stroke();
-    ctx.fillStyle = 'rgba(255,255,255,0.05)'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 6]);
-    seen.forEach(function (c) { if (!c[3]) return; ctx.beginPath(); ctx.arc(c[0], c[1], c[2], 0, 6.283); ctx.fill(); ctx.stroke(); });
+    ctx.fillStyle = 'rgba(255,255,255,0.05)'; ctx.strokeStyle = 'rgba(255,255,255,0.3)'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 6]);   // the picked stop: filled and dashed
+    seen.forEach(function (c) { ctx.beginPath(); ctx.arc(c[0], c[1], c[2], 0, 6.283); ctx.fill(); ctx.stroke(); });
     ctx.setLineDash([]);
   }
 
@@ -446,17 +478,40 @@
     });
   }
 
+  /* v170: only the part of a path that is on screen is given to the canvas. Zoomed in on a city, a flight to another continent is hundreds of thousands
+     of pixels long, and every dash of every flight in the world was worked out on every frame: that was most of the drawing time. The dashes keep
+     their place along the whole path (lineDashOffset), so nothing looks different. */
   function strokePath(pts, width, color, dash, ox) {
     if (pts.length < 2) return;
-    ctx.beginPath();
-    pts.forEach(function (p, i) { var q = toScreen(ox ? { x: p.x + ox, y: p.y } : p); if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); });
+    ox = (ox || 0) + OX;
+    var m = width + 4, x0 = -m, y0 = -m, x1 = V.w + m, y1 = V.h + m, per = 0, along = 0, open = false, any = false;
+    if (dash) dash.forEach(function (d) { per += d; });
     ctx.lineWidth = width; ctx.strokeStyle = color; ctx.lineJoin = 'round'; ctx.lineCap = 'butt';
-    ctx.setLineDash(dash || []); ctx.stroke(); ctx.setLineDash([]);
+    ctx.setLineDash(dash || []);
+    function end() { if (open && dash) ctx.stroke(); open = false; }   // each dashed piece has its own offset, so it is drawn by itself
+    if (!dash) ctx.beginPath();
+    var ax = (pts[0].x + ox - V.cx) * V.s + V.w / 2, ay = (pts[0].y - V.cy) * V.s + V.h / 2;
+    for (var i = 1; i < pts.length; i++) {
+      var bx = (pts[i].x + ox - V.cx) * V.s + V.w / 2, by = (pts[i].y - V.cy) * V.s + V.h / 2, dx = bx - ax, dy = by - ay, t0 = 0, t1 = 1, len = dash ? Math.hypot(dx, dy) : 0;
+      if (dx) { var u = (x0 - ax) / dx, v = (x1 - ax) / dx; if (u > v) { var w = u; u = v; v = w; } if (u > t0) t0 = u; if (v < t1) t1 = v; } else if (ax < x0 || ax > x1) t1 = -1;
+      if (dy) { var u2 = (y0 - ay) / dy, v2 = (y1 - ay) / dy; if (u2 > v2) { var w2 = u2; u2 = v2; v2 = w2; } if (u2 > t0) t0 = u2; if (v2 < t1) t1 = v2; } else if (ay < y0 || ay > y1) t1 = -1;
+      if (t0 <= t1) {
+        if (!open || t0 > 0) {
+          end(); if (dash) { ctx.beginPath(); ctx.lineDashOffset = (along + t0 * len) % per; }
+          ctx.moveTo(ax + dx * t0, ay + dy * t0); open = any = true;
+        }
+        ctx.lineTo(t1 < 1 ? ax + dx * t1 : bx, t1 < 1 ? ay + dy * t1 : by);
+        if (t1 < 1) end();
+      } else end();
+      along += len; ax = bx; ay = by;
+    }
+    if (dash) { end(); ctx.setLineDash([]); ctx.lineDashOffset = 0; } else if (any) ctx.stroke();
   }
 
   function drawEndBar(a, b, width, color) {
-    var pa = toScreen(a), pb = toScreen(b);
-    var d = R.unit(pb, pa); if (!d) return;
+    var pa = toScreen(a);
+    if (pa.x < -40 || pa.y < -40 || pa.x > V.w + 40 || pa.y > V.h + 40) return;
+    var pb = toScreen(b), d = R.unit(pb, pa); if (!d) return;
     var nx = -d.y, ny = d.x, half = width * 1.15;
     ctx.beginPath();
     ctx.moveTo(pa.x + nx * half, pa.y + ny * half); ctx.lineTo(pa.x - nx * half, pa.y - ny * half);
@@ -925,6 +980,7 @@
       return toast(res.msg);
     }
     ui.hint = false;
+    if (TOUCH) ui.hover = null;   // v170: no finger hovers: the dashed preview line stayed behind on the screen after every tap
     if (created) { queueName(sid); queueReal(sid, L.mode); }
     toast(res.loop ? 'Loop closed, ' + fmt(res.cost) : 'Stop added, ' + fmt(res.cost + (created ? BAL.stationCost : 0)) + (res.note ? '. ' + res.note : ''));
     if (res.recolored) { var Lc = S.lineById(state, L.id); setTimeout(function () { toast('Another line at this stop had the same colour, so this line is now ' + (COLOR_NAMES[Lc.color] ? COLOR_NAMES[Lc.color].toLowerCase() : 'a new colour') + '. Change it with Colour.', 4200); }, 1600); }
@@ -1382,6 +1438,7 @@
   function putCalc(a, o, b) { a[o] = b.x; a[o + 1] = b.y; a[o + 2] = b.pop; a[o + 3] = b.jobs; }
   function sendCalc(growFirst) {
     var st = state, seq = ++calc.seq;
+    clearTimeout(calcSoon); calcSoon = 0;   // these are the latest numbers
     calc.busy = true; calc.forState = st;
     clearTimeout(calc.timer);
     function gone() {   // another game was opened meanwhile, or the worker failed
@@ -1437,11 +1494,26 @@
   }
 
   /* ---------- state changes ---------- */
+  var calcSoon = 0;
+  /* v166, v170: the check of goals, requests and badges, a few at a time. Money it pays is kept out of the next Undo. */
+  function checkSliced(st, done) {
+    if (!window.TGGoals || st !== state) { if (done) done(); return; }
+    var out = [], step = TGGoals.checkSteps(st, out);
+    sliced(function () { if (st !== state) return true; var b = st.balance, end = step(); undo.mark += st.balance - b; return end; }, function () {
+      if (st !== state) return;
+      var b = st.balance; handleEvents(out); undo.mark += st.balance - b;
+      updateHud(); if (done) done();
+    });
+  }
   function afterChange() {
     undoTrack();
     relayout();
     updateAutoNames();
-    requestStats(function () { if (window.TGGoals) handleEvents(TGGoals.check(state)); undoMark(); });
+    // v170: while a line is being built the numbers wait until no stop was added for 2.5 s (every stop had the whole network worked out, on a phone on the
+    // chip that also draws the map), and the goals wait until the line is done (Done comes here too) or the day ends
+    clearTimeout(calcSoon); calcSoon = 0;
+    if (ui.editing && calc.ok) calcSoon = setTimeout(function () { calcSoon = 0; requestStats(); }, 2500);
+    else { var st = state; requestStats(function () { checkSliced(st); }); }
     updateHud(); renderSheet(); renderBanner(); scheduleSave();
   }
   function handleEvents(events) {
@@ -1476,9 +1548,7 @@
     handleEvents(events); undoMark();
     if (state.balance < 0 && !state.over) toast('You are in debt. ' + (BAL.bankruptDays - state.negDays) + ' more day(s) and you go bankrupt', 4200);
     if (calc.ok) requestStats(function () {
-      if (!window.TGGoals) { daySave(); return; }
-      var out = [], step = TGGoals.checkSteps(st, out);   // v166: goals, requests and badges a few at a time
-      sliced(function () { return st !== state || step(); }, function () { if (st === state) { handleEvents(out); undoMark(); updateHud(); daySave(); } });
+      checkSliced(st, daySave);
     }, later);   // the new day's numbers come from the worker, then the goals are checked
     else daySave();
     updateHud(); renderSheet();
@@ -1935,7 +2005,9 @@
     else { r.innerHTML = '↷ Redo' + (ui.undoLong ? ' <span>' + esc(rtop.label) + '</span>' : ''); r.title = 'Redo: ' + rtop.label; r.className = 'undobtn'; }
   }
   function undoRestore(snap) {   // put stations and lines back as in snap (keeping names found since)
-    if (ui.editing) { ui.editing = null; ui.insertMode = false; ui.hover = null; }
+    // v170: while you build a line, Undo and Redo keep you building it, as long as the line is still there
+    if (ui.editing && !snap.lines.some(function (L) { return L.id === ui.editing; })) { ui.editing = null; ui.insertMode = false; }
+    ui.hover = null;
     var curS = S.stationMap(state);
     state.stations = snap.stations.map(function (s) {
       var c = curS.get(s.id); if (!c) return JSON.parse(JSON.stringify(s));
@@ -2672,6 +2744,7 @@
     return P;
   }
   function fixCrowding(only) {
+    if (calcSoon) requestStats();
     if (calc.busy) {   // the numbers do not count the latest change yet: buying on them could buy twice
       toast('Working out the latest numbers first…', 2500);
       var st0 = state; calc.cbs.push(function () { if (state === st0) fixCrowding(only); }); return;
@@ -3175,7 +3248,7 @@
       window.localStorage.setItem(QUICK_KEY, JSON.stringify({ at: Date.now(), base: [baseAt, pendingAt], center: state.center, view: { lat: c.lat, lng: c.lng, zoom: map.getZoom() }, dayProg: ui.dayProg, state: part }));
     } catch (e) { /* no room or not allowed: the full save is still made */ }
   }
-  function quickSoon() { if (!quickTimer) quickTimer = setTimeout(quickSave, 500); }
+  function quickSoon() { if (!quickTimer) quickTimer = setTimeout(quickSave, ui.editing ? 3000 : 500); }   // v170: fewer while a line is built; leaving the page still saves at once
   function dropQuick() { try { window.localStorage.removeItem(QUICK_KEY); } catch (e) { /* ignore */ } }
   function applyQuick(data) {
     var st = data && data.state, q = null;
