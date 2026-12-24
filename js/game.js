@@ -1440,6 +1440,7 @@
   function sendCalc(growFirst) {
     var st = state, seq = ++calc.seq;
     clearTimeout(calcSoon); calcSoon = 0;   // these are the latest numbers
+    clearTimeout(areaSoon); areaSoon = 0; calc.area = false;   // v172: and they include every area loaded so far
     calc.busy = true; calc.forState = st;
     clearTimeout(calc.timer);
     function gone() {   // another game was opened meanwhile, or the worker failed
@@ -1477,6 +1478,7 @@
     state.stats = d.stats;
     if (d.served) { try { Object.defineProperty(state.stats, '_served', { value: d.served, enumerable: false, configurable: true }); } catch (e) { /* ignore */ } }   // v127: for tomorrow's growth
     calcDone();
+    if (calc.area && !calc.busy) { calc.area = false; areaStats(); }   // v172: an area that loaded meanwhile
   }
   function calcDone() {
     var cbs = calc.cbs; calc.cbs = [];
@@ -1492,6 +1494,15 @@
     if (!calc.ok) { state.stats = S.computeNetwork(state); calcDone(); return; }
     if (calc.busy) { calc.again = true; return; }   // (a day only ends when it is not busy, so growFirst never gets lost here)
     sendCalc(growFirst);
+  }
+
+  /* v172: a map area has loaded. If a calculation is running, it finishes and counts, and the new area goes into the next one after a short pause.
+     Before, every area made the running one start over: while areas kept coming, no numbers ever arrived and the day could not end. */
+  var AREA_WAIT = 2500, areaSoon = 0;
+  function areaStats() {
+    if (!calc.ok) { requestStats(); return; }
+    if (calc.busy) { calc.area = true; return; }
+    if (!areaSoon) areaSoon = setTimeout(function () { areaSoon = 0; if (calc.busy) calc.area = true; else requestStats(); }, AREA_WAIT);
   }
 
   /* ---------- state changes ---------- */
@@ -1556,7 +1567,7 @@
       else if (ev.type === 'eventEnd') toast('Over: ' + ev.event.title, 3000);
       else if (ev.type === 'reqNew') { pumpReqNames(); toast('🏛 New request from ' + ev.req.town + ': ' + (ev.req.type === 'link' ? 'a big contract to ' + (ev.req.dbName || 'a city far away') + ', ' + ev.req.km + ' km' : ev.req.type === 'ferry' ? 'a ferry to ' + ev.req.place : ev.req.type === 'stlink' ? 'join ' + ev.req.place + ' and ' + ev.req.toName : ev.req.type === 'feeder' ? 'a local line for ' + ev.req.place : ev.req.type === 'twin' ? 'twin towns with ' + ev.req.place + ', ' + ev.req.km + ' km' : ev.req.type === 'poi' ? ev.req.place + ' needs a stop' : ev.req.type === 'airport' ? 'join it to its airport, ' + ev.req.place : ev.req.type === 'border' ? (ev.req.dbName || 'a town') + ' across the border wants a link' : ev.req.type === 'fresh' ? 'it wants lines of its own' : ev.req.type === 'area' ? 'a neighbourhood wants a stop' : 'a town nearby wants a link') + '. See Goals › Requests.', 5200); }
       else if (ev.type === 'jNew') toast('🧭 A new journey: ' + ev.jour.cities.map(function (c) { return c.n; }).join(' → ') + '. See Goals › Requests.', 6000);
-      else if (ev.type === 'jStep') toast('🧭 Journey: you reached ' + ev.city.n + '! +' + fmt(ev.jour.stepReward) + '. Next: ' + ev.jour.cities[ev.jour.step + 1].n + '.', 6000);
+      else if (ev.type === 'jStep') toast('🧭 Journey: you reached ' + ev.city.n + '! +' + fmt(ev.jour.stepReward) + '. Next: ' + ev.jour.cities[ev.jour.cities.indexOf(ev.city) + 1].n + '.', 6000);
       else if (ev.type === 'jDone') toast('🧭 Journey complete: ' + ev.jour.cities.map(function (c) { return c.n; }).join(' → ') + '! +' + fmt(ev.jour.reward), 7000);
       else if (ev.type === 'reqDone') toast('🏛 ' + ev.req.town + ' is pleased: ' + (ev.req.place || 'the request') + ' is connected. +' + fmt(ev.req.reward), 5200);
       else if (ev.type === 'reqWithdrawn') toast('🏛 ' + ev.req.town + ' withdrew its request for ' + (ev.req.place || 'a link') + ': it is part of a bigger city. No mood lost.', 5200);
@@ -2518,7 +2529,7 @@
     if (!cand.length) return;
     var res = S.popFloor(st, cand, function (x, y) { var ll = map.unproject(L.point(centerPx.x + x, centerPx.y + y), Z); return !!loadedKeys[TGOsm.chunkAt(ll.lat, ll.lng)]; });
     if (!res.added) return;
-    scheduleSave(); requestStats();
+    scheduleSave(); if (area) areaStats(); else requestStats();
     if (opening || res.added > 20000) {
       var top = res.towns.slice().sort(function (a, b) { return b.add - a.add; }).slice(0, 3).map(function (t) { return t.n + ' +' + num(Math.round(t.add)); });
       toast('Map data is thin in ' + res.towns.length + (res.towns.length === 1 ? ' town' : ' towns') + ': added homes for ' + num(Math.round(res.added)) + ' residents (' + top.join(', ') + ').', 7000);
@@ -3671,7 +3682,7 @@
     var k0 = keys[0], addedAny = 0;
     if (!st.parts) st.parts = {};
     var doneParts = {}; for (var qi0 = 0; qi0 < 4; qi0++) if (st.parts[k0 + '#' + qi0]) doneParts[qi0] = true;
-    function finishStats() { if (addedAny && st === state) { addedAny = 0; requestStats(); scheduleSave(); } }
+    function finishStats() { if (addedAny && st === state) { addedAny = 0; areaStats(); scheduleSave(); } }
     return fetchChunkElements(k0, {
       doneParts: doneParts,
       onPiece: function (qi, els, box) {
