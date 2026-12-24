@@ -2001,6 +2001,14 @@
     if (best === Infinity) return { done: false, text: 'Not joined' + (r.ground ? ' on the ground' : '') + ' yet' };
     return { done: true, text: 'Joined: ' + Math.floor(best / 60) + ' h ' + Math.round(best % 60) + ' min' };
   }
+  /* v175: how the open requests are doing, for the panel: kept like viewMetrics, because a twin request works out travel times over the whole network */
+  var RVIEW = { sig: '', stats: null, by: {} };
+  function reqView(state) {
+    var sig = viewSig(state) + '#' + activeEvents(state).map(function (e) { return JSON.stringify(e); }).join();
+    if (RVIEW.sig !== sig || RVIEW.stats !== state.stats) RVIEW = { sig: sig, stats: state.stats, by: {} };
+    var by = RVIEW.by;
+    return function (r) { var k = JSON.stringify(r); return by[k] || (by[k] = reqProgress(state, r)); };
+  }
   function freshCount(state, r) {
     var sMap = S.stationMap(state), seen = {}, n = 0;
     working(state).forEach(function (L) { if (L.vehicles > 0) L.stations.forEach(function (id) { if (seen[id]) return; seen[id] = 1; var s0 = sMap.get(id); if (s0 && distM(state, s0, r.spot) <= r.r) n++; }); });
@@ -2246,7 +2254,7 @@
   S.setHooks({ fx: fx, events: eventsDaily, goals: check });
 
   var api = {
-    ensure: ensureGoals, renameCity: renameCity, check: function (s) { return check(s); }, checkSteps: checkSteps, viewMetrics: viewMetrics, achCount: achCount, achList: achList, ACH_GROUPS: GROUPS, checkAch: checkAch, skip: skip, progress: progress, metrics: metrics, fx: fx, seasonOf: seasonOf, SEASONS: SEASONS,
+    ensure: ensureGoals, renameCity: renameCity, check: function (s) { return check(s); }, checkSteps: checkSteps, reqView: reqView, viewMetrics: viewMetrics, achCount: achCount, achList: achList, ACH_GROUPS: GROUPS, checkAch: checkAch, skip: skip, progress: progress, metrics: metrics, fx: fx, seasonOf: seasonOf, SEASONS: SEASONS,
     activeEvents: activeEvents, ensureReq: ensureReq, reqProgress: reqProgress, reqNearest: reqNearest, SPOT_M: SPOT_M, RETIRE_DAYS: RETIRE_DAYS, LM_M: LM_M, goalDays: goalDays, corridorLegs: corridorLegs, firstOpenLeg: firstOpenLeg, capitalsJoined: capitalsJoined, journeyStep: journeyStep, journeyName: journeyName, abandonJourney: abandonJourney, makeJourney: makeJourney, checkJourney: checkJourney, POI_KINDS: POI_KINDS, netGroups: netGroups, setPlaces: setPlaces, makeLink: makeLink, declineRequest: declineRequest, moodOf: moodOf, makeRequest: makeRequest, checkRequests: checkRequests, spawnEvent: spawnEvent, EVENT_TYPES: EVENT_TYPES, goalDesc: goalDesc, GOAL_TYPES: Object.keys(MAKERS), makeGoal: function (state, key) { return makeGoal(state, key, metrics(state)); }, YEAR: YEAR
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

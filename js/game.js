@@ -811,7 +811,7 @@
      - If moving is still slow (under about 48 frames a second), on any device, it goes down a step while moving: 1.5x, then 1x. Full sharpness is back 0.2 s after it stops.
      - During a pinch the lines are laid out again only after a big change in zoom instead of on every step, and the glow is stretched until the pinch ends. */
   var TOUCH = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-  var pace = { key: '', moved: -1e9, zoomed: -1e9, s: 0, level: TOUCH ? 1 : 0, sum: 0, n: 0, last: 0, was: false, cost: TOUCH ? 40 : 17, slow: 0 };
+  var pace = { key: '', moved: -1e9, zoomed: -1e9, s: 0, level: TOUCH ? 1 : 0, sum: 0, n: 0, last: 0, was: false, cost: TOUCH ? 40 : 17, slow: 0, panel: -1e9 };
   function sharpness(moving) {
     var d = window.devicePixelRatio || 1;
     if (ui.view.smooth) d = Math.min(d, 1);   // v155: "Smooth" draws the map at normal resolution on sharp (Retina) screens: a quarter of the pixels to fill
@@ -841,6 +841,7 @@
       if (slide) { resizeCanvas(true); return true; }
     }
     if (sharpness(moving) !== dpr) { resizeCanvas(moving); return true; }
+    if (!moving && pace.last && now - pace.panel < 400 && now - pace.last < 2000) { drawDt = Math.min(drawDt, 0.1); return false; }   // v175: a panel is being tapped or scrolled: the map behind it waits
     return moving || !TOUCH || now - pace.last > 31;
   }
   /* v173: scrolling and zooming on a big network. Moving the background map is cheap; painting the whole network again on every frame is not.
@@ -2651,8 +2652,9 @@
     if (!T.ensureReq) return '';
     var R = T.ensureReq(state), h = journeyHtml(T, R) + '<div class="muted small"><b>City requests</b> 🏛 towns you serve asking for a connection</div>';
     if (!R.active.length) h += '<div class="card muted">No requests right now. ' + (state.day < R.next ? 'The next one comes in about ' + (R.next - state.day) + ' days.' : 'One comes as soon as a town you serve has somewhere that needs you.') + '</div>';
+    var prog = T.reqView(state);
     R.active.forEach(function (r) {
-      var p = T.reqProgress(state, r), left = Math.max(0, r.deadline - state.day + 1), mood = T.moodOf(state, r.city);
+      var p = prog(r), left = Math.max(0, r.deadline - state.day + 1), mood = T.moodOf(state, r.city);
       h += '<div class="card goalcard reqcard"><span class="lrow"><b>' + reqTitle(r) + '</b><span class="grow"></span><span class="pos">+' + fmt(r.reward) + '</span></span>' +
         '<span class="muted">' + flagOf(r.cc) + ' ' + esc(r.town) + ' council ' + moodFace(mood) + ' · ' + reqDesc(r) + '</span>' +
         (r.type === 'fresh' ? '<span class="bar"><span style="width:' + Math.round(Math.min(1, (parseInt(p.text, 10) || (p.done ? r.need : 0)) / r.need) * 100) + '%;background:#B07CFF"></span></span>' : '') +
@@ -2720,7 +2722,7 @@
   function sheetGoals() {
     var T = window.TGGoals;
     if (!T) return head('Goals', 'Not available');
-    var G = T.ensure(state), m = T.viewMetrics(state), se = T.seasonOf(state.day);
+    var G = T.ensure(state), m, se = T.seasonOf(state.day);
     var h = head('Goals and events', 'Day ' + state.day + ' · ' + se.name + ' (' + se.note + ')');
     var ac = T.achCount(state);   // v168: the badges themselves only on their own tab
     var RQ = T.ensureReq ? T.ensureReq(state) : { active: [] };
@@ -2729,6 +2731,7 @@
       '<button type="button" class="seg' + (ui.goalTab === 'ach' ? ' on' : '') + '" data-act="goaltab" data-id="ach">Badges ' + ac.done + '/' + ac.all + '</button></div>';
     if (ui.goalTab === 'ach') return h + achHtml(T, T.achList(state));
     if (ui.goalTab === 'req') return h + requestsHtml(T) + requestTownsHtml(T);   // v96: requests have their own tab
+    m = T.viewMetrics(state);   // v175: only this tab needs them
     var labels = { build: 'Build', numbers: 'Numbers', contract: 'Contract', challenge: 'Challenge' };
     if (RQ.active.length) h += '<div class="card muted small reqcard" data-act="goaltab" data-id="req" style="cursor:pointer">🏛 ' + RQ.active.length + (RQ.active.length === 1 ? ' city request' : ' city requests') + ' waiting: ' + RQ.active.map(function (r) { return esc(r.town); }).join(', ') + ' ›</div>';
     h += '<div class="muted small"><b>Active goals</b>, paid when done</div>';
@@ -3923,6 +3926,9 @@
     centerPx = map.project(map.getCenter(), Z);
 
     canvas = $('overlay'); ctx = canvas.getContext('2d');
+    ['touchstart', 'touchmove', 'wheel', 'scroll', 'pointerdown'].forEach(function (t) {   // v175: painting the map at full sharpness and scrolling a panel over it got in each other's way
+      $('sheet').addEventListener(t, function () { pace.panel = performance.now(); }, { passive: true, capture: true });
+    });
     resizeCanvas();
     map.on('resize', resizeCanvas);
     window.addEventListener('resize', function () { map.invalidateSize(); resizeCanvas(); });
