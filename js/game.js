@@ -139,12 +139,27 @@
      A tile is painted again when the day or the blocks change; until then the old one stays. Only a few are painted per frame, the ones on
      screen first; after a zoom the old zoom's tiles fill in, stretched, until the new ones are ready. */
   var blockGrid = null, BG_CELL = 2048;
-  function blockIndex() {
-    if (blockGrid && blockGrid.n === state.blocks.length && blockGrid.st === state) return blockGrid;
-    var g = new Map();
-    state.blocks.forEach(function (b) { var k = Math.floor(b.x / BG_CELL) + ',' + Math.floor(b.y / BG_CELL), a = g.get(k); if (!a) g.set(k, a = []); a.push(b); });
-    blockGrid = { n: state.blocks.length, st: state, g: g };
-    return blockGrid;
+  function blockIndex() {   // v173: blocks that were only added (a map area arrived) are put into the index there is; it was built again from all the blocks, a long freeze on a big map
+    var all = state.blocks, G = blockGrid;
+    if (G && G.st === state && G.all === all && G.n === all.length) return G;
+    if (!G || G.st !== state || G.all !== all || G.n > all.length || (G.n && G.last !== all[G.n - 1])) G = blockGrid = { n: 0, st: state, all: all, last: null, g: new Map(), news: [] };
+    var from = G.n, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (var i = from; i < all.length; i++) {
+      var b = all[i], k = Math.floor(b.x / BG_CELL) + ',' + Math.floor(b.y / BG_CELL), a = G.g.get(k); if (!a) G.g.set(k, a = []); a.push(b); a.day = undefined;
+      if (b.x < x0) x0 = b.x; if (b.x > x1) x1 = b.x; if (b.y < y0) y0 = b.y; if (b.y > y1) y1 = b.y;
+    }
+    if (from && all.length > from) { G.news.push({ n: all.length, x0: x0, y0: y0, x1: x1, y1: y1 }); if (G.news.length > 30) G.news.shift(); }
+    G.n = all.length; G.last = all[G.n - 1];
+    return G;
+  }
+  function heatFresh(t, i, j) {   // is this square of glow still right? Blocks added somewhere else don't change it
+    if (!t || t.day !== state.day) return false;
+    if (t.n === state.blocks.length) return true;
+    var G = blockIndex(), N = G.news, side = HT / (V.s * heat.q), pad = 90 / V.s, k = 0;
+    if (t.n > G.n || !N.length || t.n < (G.news.length === 30 ? N[0].n : 0) || t.all !== G.all) return false;
+    for (; k < N.length; k++) if (N[k].n > t.n && N[k].x1 > i * side - pad && N[k].x0 < (i + 1) * side + pad && N[k].y1 > j * side - pad && N[k].y0 < (j + 1) * side + pad) return false;
+    t.n = G.n;
+    return true;
   }
   var HT = 512, HEAT_PX = 6e6, HEAT_MS = 6;   // tile size in its own pixels; work allowed per frame: pixels painted, milliseconds
   var heat = { st: null, s: 0, q: 0, tiles: new Map(), old: null, oldS: 0 }, heatPad = null;
@@ -168,7 +183,7 @@
       var z = key.indexOf(','), gx = +key.slice(0, z), gy = +key.slice(z + 1); if (gx >= gx0 && gx <= gx1 && gy >= gy0 && gy <= gy1) cell(a);
     });
     else for (var gx = gx0; gx <= gx1; gx++) for (var gy = gy0; gy <= gy1; gy++) { var a = I.g.get(gx + ',' + gy); if (a) cell(a); }
-    t.day = state.day; t.n = state.blocks.length; t.any = px > 0;
+    t.day = state.day; t.n = state.blocks.length; t.all = state.blocks; t.any = px > 0;
     if (off) { heatFree(t); if (t.any) t.c = c.transferToImageBitmap(); } else t.c = c;
     return px;
   }
@@ -186,13 +201,13 @@
     var i0 = Math.floor(-ox / size), i1 = Math.floor((W - 1 - ox) / size), j0 = Math.floor(-oy / size), j1 = Math.floor((H - 1 - oy) / size), ci = (i0 + i1) / 2, cj = (j0 + j1) / 2, todo = [];
     for (var i = i0 - 1; i <= i1 + 1; i++) for (var j = j0 - 1; j <= j1 + 1; j++) {
       var t = heat.tiles.get(i + ',' + j), on = i >= i0 && i <= i1 && j >= j0 && j <= j1;
-      if (!t || t.day !== state.day || t.n !== state.blocks.length) todo.push({ i: i, j: j, t: t, p: (t ? 100 : 0) + (on ? 0 : 1000) + Math.hypot(i - ci, j - cj) });   // missing on screen, then out of date, then the ring just outside
+      if (!heatFresh(t, i, j)) todo.push({ i: i, j: j, t: t, p: (t ? 100 : 0) + (on ? 0 : 1000) + Math.hypot(i - ci, j - cj) });   // missing on screen, then out of date, then the ring just outside
     }
     if (todo.length && !(heat.old && performance.now() - pace.zoomed < 140)) {   // v165: not in the middle of a pinch: the old tiles are stretched until it ends
       todo.sort(function (a, b) { return a.p - b.p; });
       var t0 = performance.now(), px = 0;
       for (var n = 0; n < todo.length; n++) {
-        var d = todo[n]; if (n && (px > HEAT_PX || performance.now() - t0 > HEAT_MS || d.p >= 100)) break;   // at least one a frame; out-of-date and outside ones one at a time
+        var d = todo[n]; if (slide ? d.p >= 100 || px > HEAT_PX / 4 || (n && performance.now() - t0 > HEAT_MS / 2) : n && (px > HEAT_PX || performance.now() - t0 > HEAT_MS || d.p >= 100)) break;   // at least one a frame; out-of-date and outside ones one at a time
         if (!d.t) heat.tiles.set(d.i + ',' + d.j, d.t = { i: d.i, j: d.j });
         px += paintHeatTile(d.t, d.i, d.j);
       }
@@ -304,7 +319,7 @@
       if (pace.was ? (!fills || k > 2.5) && now - P.t > 200 : !fills || Math.abs(k - 1) > 0.001) ok = false;
     }
     if (!ok) {
-      var m = TOUCH ? 1.5 : 1.2, w = Math.ceil(V.w * m), h = Math.ceil(V.h * m), d = Math.min(sharpness(false), Math.sqrt(6e6 / (w * h))), c = P ? P.c : document.createElement('canvas');
+      var m = slide ? 1.05 : TOUCH ? 1.5 : 1.2, w = Math.ceil(V.w * m), h = Math.ceil(V.h * m), d = Math.min(sharpness(false), Math.sqrt(6e6 / (w * h))), c = P ? P.c : document.createElement('canvas');
       if (c.width !== Math.round(w * d) || c.height !== Math.round(h * d)) { c.width = Math.round(w * d); c.height = Math.round(h * d); }
       var g = c.getContext('2d'), best = reachMetres();
       g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, c.width, c.height); g.setTransform(d, 0, 0, d, 0, 0);
@@ -796,7 +811,7 @@
      - If moving is still slow (under about 48 frames a second), on any device, it goes down a step while moving: 1.5x, then 1x. Full sharpness is back 0.2 s after it stops.
      - During a pinch the lines are laid out again only after a big change in zoom instead of on every step, and the glow is stretched until the pinch ends. */
   var TOUCH = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-  var pace = { key: '', moved: -1e9, zoomed: -1e9, s: 0, level: TOUCH ? 1 : 0, sum: 0, n: 0, last: 0, was: false };
+  var pace = { key: '', moved: -1e9, zoomed: -1e9, s: 0, level: TOUCH ? 1 : 0, sum: 0, n: 0, last: 0, was: false, cost: TOUCH ? 40 : 17, slow: 0 };
   function sharpness(moving) {
     var d = window.devicePixelRatio || 1;
     if (ui.view.smooth) d = Math.min(d, 1);   // v155: "Smooth" draws the map at normal resolution on sharp (Retina) screens: a quarter of the pixels to fill
@@ -807,17 +822,66 @@
     var c = map.getCenter(), z = map.getZoom(), key = c.lat + '|' + c.lng + '|' + z, moved = key !== pace.key;
     if (z !== pace.s) { if (pace.s) pace.zoomed = now; pace.s = z; }
     if (moved) { pace.key = key; pace.moved = now; }
-    var moving = now - pace.moved < 200;
+    var moving = now - pace.moved < (slide ? 600 : 200);   // v173: between two swipes the sliding picture stays, so the next swipe doesn't start with heavy work
     if (moving && pace.was && moved) {
       if (gap < 400) { pace.sum += gap; pace.n++; }   // longer gaps are something else (a day ending, a save)
       if (pace.n >= 12) { if (pace.sum / pace.n > 21 && pace.level < 2 && sharpness(true) > 1) pace.level++; pace.sum = pace.n = 0; }
     }
+    var began = moving && !pace.was;
     pace.was = moving;
+    if (!moving) {
+      if (slide) { resizeCanvas(false); return true; }
+      pace.slow = 0;
+    } else {
+      pace.slow = Math.max(pace.slow, began || gap > 400 ? 0 : gap);
+      if (slideAlong(now)) return false;
+      if (slide && !moved && now - pace.moved > 200 && now - slide.t < 350) return false;
+      if (pace.slow) { pace.cost += (pace.slow - pace.cost) * 0.3; pace.slow = 0; }
+      if (pace.cost > SLIDE_MS) { startSlide(now); return true; }
+      if (slide) { resizeCanvas(true); return true; }
+    }
     if (sharpness(moving) !== dpr) { resizeCanvas(moving); return true; }
     return moving || !TOUCH || now - pace.last > 31;
   }
+  /* v173: scrolling and zooming on a big network. Moving the background map is cheap; painting the whole network again on every frame is not.
+     So where a painted frame takes long (pace.cost, measured while the map moves), the network is painted on a canvas somewhat larger than the
+     screen, with most of the spare room on the side the map is moving to, and that canvas slides (or stretches) along with the map. It is painted
+     again when its edge would come into view, when the zoom has changed a lot, or after a few frames' worth of time so the vehicles keep going. */
+  var SLIDE_MS = 19, SLIDE_ROOM = 0.45, slide = null, trail = { x: 0, y: 0, s: 0, t: 0, vx: 0, vy: 0 };
+  function slideAlong(now) {   // true = the picture there is was moved to its new place, nothing to paint
+    updateView();
+    var dt = now - trail.t;
+    if (dt > 0) {   // how fast the map moves, in screen pixels per ms
+      var ok = dt < 300 && trail.s === V.s, f = Math.min(1, dt / 50);
+      trail.vx = ok ? trail.vx + ((V.cx - trail.x) * V.s / dt - trail.vx) * f : 0; trail.vy = ok ? trail.vy + ((V.cy - trail.y) * V.s / dt - trail.vy) * f : 0;
+      trail.x = V.cx; trail.y = V.cy; trail.s = V.s; trail.t = now;
+    }
+    if (!slide || !state || !pace.last || slide.st !== state || now - slide.t > Math.max(100, Math.min(350, pace.cost * 5))) return false;
+    var k = V.s / slide.s, x = (slide.cx - V.cx) * V.s + (V.w - slide.w * k) / 2, y = (slide.cy - V.cy) * V.s + (V.h - slide.h * k) / 2;
+    if (k > 1.6 || k < 0.6 || x > 0 || y > 0 || x + slide.w * k < V.w || y + slide.h * k < V.h) return false;
+    if (Math.abs(k - 1) < 0.001) { k = 1; x = Math.round(x * dpr) / dpr; y = Math.round(y * dpr) / dpr; }
+    canvas.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + k + ')';
+    return true;
+  }
+  function startSlide(now) {   // the next picture: its size and place
+    var w = V.w + 2 * Math.ceil(V.w * SLIDE_ROOM / 2), h = V.h + 2 * Math.ceil(V.h * SLIDE_ROOM / 2), mx = (w - V.w) * 0.42, my = (h - V.h) * 0.42;
+    var lx = Math.max(-mx, Math.min(mx, trail.vx * 250)), ly = Math.max(-my, Math.min(my, trail.vy * 250));
+    dpr = sharpness(true);
+    lx = Math.round(lx * dpr) / dpr; ly = Math.round(ly * dpr) / dpr;
+    var cw = Math.round(w * dpr), ch = Math.round(h * dpr);
+    if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; canvas.style.width = w + 'px'; canvas.style.height = h + 'px'; }
+    slide = { st: state, w: w, h: h, cx: V.cx + lx / V.s, cy: V.cy + ly / V.s, s: V.s, x: (V.w - w) / 2 + lx, y: (V.h - h) / 2 + ly, t: now };
+    canvas.style.transform = 'translate(' + slide.x + 'px,' + slide.y + 'px)';
+  }
   function draw(dt) {
     updateView();
+    if (!slide) return paint(dt);
+    var real = V, hov = ui.hover;   // everything is drawn as if the screen were as large as the canvas; taps and the rest see the real screen
+    V = { cx: slide.cx, cy: slide.cy, s: V.s, w: slide.w, h: slide.h };
+    if (hov) ui.hover = { x: hov.x - slide.x, y: hov.y - slide.y };
+    try { paint(dt); } finally { V = real; ui.hover = hov; }
+  }
+  function paint(dt) {
     if (V.s !== ui.lastS) {
       var tn = performance.now();
       var zr = V.s / (ui.lastS || V.s);   // v167: during a pinch only when the zoom has changed a lot since; then once more when it ends
@@ -858,6 +922,7 @@
 
   function resizeCanvas(moving) {
     dpr = sharpness(moving === true);
+    slide = null; canvas.style.transform = '';
     var sz = map.getSize();
     canvas.width = Math.round(sz.x * dpr); canvas.height = Math.round(sz.y * dpr);
     canvas.style.width = sz.x + 'px'; canvas.style.height = sz.y + 'px';
