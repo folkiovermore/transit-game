@@ -1049,7 +1049,7 @@
     if (TOUCH) ui.hover = null;   // v170: no finger hovers: the dashed preview line stayed behind on the screen after every tap
     if (created) { queueName(sid); queueReal(sid, L.mode); }
     toast(res.loop ? 'Loop closed, ' + fmt(res.cost) : 'Stop added, ' + fmt(res.cost + (created ? BAL.stationCost : 0)) + (res.note ? '. ' + res.note : ''));
-    if (res.recolored) { var Lc = S.lineById(state, L.id); setTimeout(function () { toast('Another line at this stop had the same colour, so this line is now ' + (COLOR_NAMES[Lc.color] ? COLOR_NAMES[Lc.color].toLowerCase() : 'a new colour') + '. Change it with Colour.', 4200); }, 1600); }
+    if (res.recolored) { var Lc = S.lineById(state, L.id); setTimeout(function () { toast('Another line at this stop had nearly the same colour, so this line is now ' + (COLOR_NAMES[Lc.color] ? COLOR_NAMES[Lc.color].toLowerCase() : 'a new colour') + '. Change it with Colour.', 4200); }, 1600); }
     afterChange();
   }
 

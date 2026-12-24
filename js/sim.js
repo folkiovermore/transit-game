@@ -939,23 +939,50 @@
 
   /* Adds a stop in the middle of a line, at position `index` (1 .. number of stops - 1), between the stops now at index-1 and index.
      Costs the platform plus any extra track the longer route needs. */
-  /* v77: a line whose colour the game picked (autoColor) changes colour when it shares a stop with a line of the same colour.
-     It takes the first colour not used by any line at any of its stops, preferring one not used anywhere yet. Colours you pick yourself never change. */
-  function fixLineColor(state, line) {
-    if (!line || !line.autoColor || line.stations.length < 1) return false;
-    var mine = {}; line.stations.forEach(function (id) { mine[id] = 1; });
-    var near = {};
-    var grp = line.branchOf || line.id;
-    state.lines.forEach(function (o) { if (o !== line && (o.branchOf || o.id) !== grp && o.stations.some(function (id) { return mine[id]; })) near[o.color] = 1; });
-    if (!near[line.color]) return false;
-    var all = {}; state.lines.forEach(function (o) { if (o !== line) all[o.color] = 1; });
-    var pool = COLORS.concat(MORE_COLORS), pick = null;
-    pool.forEach(function (c) { if (!pick && !near[c] && !all[c]) pick = c; });
-    pool.forEach(function (c) { if (!pick && !near[c]) pick = c; });
-    for (var hi = 0; !pick && hi < 400; hi++) { var cand = hslHex((hi * 137.508 + 20) % 360, 0.68, 0.56); if (!near[cand] && !all[cand]) pick = cand; }
-    if (!pick || pick === line.color) return false;
-    line.color = pick;
-    return true;
+  /* v77: a line whose colour the game picked (autoColor) changes colour when it shares a stop with a line of the same colour. Colours you pick yourself never change.
+     v174: "the same" is now "looks alike": with 200 lines every ready-made colour was taken, so new lines got generated ones, a shade apart from each other,
+     and only exactly equal colours counted as a clash. The colour is chosen at the first stop, to stand out from the lines at its stops and, a little less strictly,
+     from the ones within 15 km; far apart the ready-made colours are used again. A line and its branches change together. */
+  var ALIKE = 25, labs = {}, autoPool = null;
+  function labOf(hex) {   // CIE Lab: distances in it are close to how different two colours look
+    if (labs[hex]) return labs[hex];
+    var v = [1, 3, 5].map(function (i) { var c = parseInt(hex.slice(i, i + 2), 16) / 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); });
+    function f(t) { return t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116; }
+    var x = f((0.4124 * v[0] + 0.3576 * v[1] + 0.1805 * v[2]) / 0.9505), y = f(0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]), z = f((0.0193 * v[0] + 0.1192 * v[1] + 0.9505 * v[2]) / 1.089);
+    return (labs[hex] = [116 * y - 16, 500 * (x - y), 200 * (y - z)]);
+  }
+  function colorDiff(a, b) { var p = labOf(a), q = labOf(b); return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]); }
+  function fixLineColor(state, line) {   // true = the line had a colour that looks like another one at its stops, and has a new one now
+    if (!line || line.stations.length < 1) return false;
+    var grp = line.branchOf || line.id, fam = state.lines.filter(function (o) { return (o.branchOf || o.id) === grp; }), root = lineById(state, grp) || line;
+    if (!root.autoColor || fam.some(function (o) { return o.autoColor === false; })) return false;
+    var first = fam.length === 1 && line.stations.length === 1, mine = {}, shared = {}, used = {}, others = [];
+    fam.forEach(function (o) { o.stations.forEach(function (id) { mine[id] = 1; }); });
+    state.lines.forEach(function (o) {
+      if ((o.branchOf || o.id) === grp) return;
+      others.push(o); used[o.color] = (used[o.color] || 0) + 1;
+      if (o.stations.some(function (id) { return mine[id]; })) shared[o.color] = 1;
+    });
+    function least(set, c) { var d = 999; for (var k in set) d = Math.min(d, colorDiff(k, c)); return d; }
+    var now = least(shared, line.color);
+    if (!first && now >= ALIKE) return false;
+    var spots = state.stations.filter(function (t) { return mine[t.id]; }), near = {}, close = {};
+    state.stations.forEach(function (t) { if (spots.some(function (q) { return Math.hypot(q.x - t.x, q.y - t.y) * mScale(state, q.y) < 15000; })) close[t.id] = 1; });
+    others.forEach(function (o) { if (!near[o.color] && o.stations.some(function (id) { return close[id]; })) near[o.color] = 1; });
+    if (!autoPool) {
+      autoPool = COLORS.concat(MORE_COLORS);
+      for (var h = 0; h < 360; h += 15) autoPool.push(hslHex(h, 0.75, 0.5), hslHex(h, 0.8, 0.7));
+      autoPool = autoPool.filter(function (c) { return labOf(c)[0] > 40; });   // darker ones are hard to see on the dark map
+    }
+    var pick = null, best = -1e9;
+    autoPool.forEach(function (c, i) {
+      var a = least(shared, c), b = least(near, c);
+      var v = Math.min(a, 45) * 3 + Math.min(b, 35) - Math.min(used[c] || 0, 20) * 0.5 - i * 0.05;   // when equal: the less used one, then the order of the list
+      if (v > best) { best = v; pick = c; }
+    });
+    if (!pick || pick === line.color || (!first && least(shared, pick) < now + 4)) return false;   // so many lines here that nothing stands out much better: leave it
+    fam.forEach(function (o) { o.color = pick; });
+    return !first;
   }
 
   function insertStopInLine(state, lineId, stationId, index) {
