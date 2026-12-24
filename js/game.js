@@ -297,7 +297,7 @@
   function drawRings() {
     var P = ringPics[OX], now = performance.now(), k = P ? V.s / P.s : 1;
     function place() { k = V.s / P.s; return { x: (P.cx - V.cx) * V.s + V.w / 2 - P.w * k / 2, y: (P.cy - V.cy) * V.s + V.h / 2 - P.h * k / 2 }; }
-    var ok = P && P.gfx === gfx && P.st === state && P.ox === OX && P.n === state.stations.length, q;
+    var ok = P && P.gfx === gfx && P.st === state && P.ox === OX, q;
     if (ok) {
       q = place();
       var fills = q.x <= 0.5 && q.y <= 0.5 && q.x + P.w * k >= V.w - 0.5 && q.y + P.h * k >= V.h - 0.5;
@@ -315,7 +315,7 @@
         if (r < 9 || x + r < 0 || y + r < 0 || x - r > w || y - r > h) return;   // under 9: hidden behind the stop's own dot
         g.beginPath(); g.arc(x, y, r, 0, 6.283); g.stroke();
       });
-      P = ringPics[OX] = { c: c, gfx: gfx, st: state, ox: OX, n: state.stations.length, cx: V.cx, cy: V.cy, s: V.s, w: w, h: h, t: now };
+      P = ringPics[OX] = { c: c, gfx: gfx, st: state, ox: OX, cx: V.cx, cy: V.cy, s: V.s, w: w, h: h, t: now };
       q = place();
     }
     if (Math.abs(k - 1) < 0.001) { q.x = Math.round(q.x * dpr) / dpr; q.y = Math.round(q.y * dpr) / dpr; }
@@ -959,6 +959,7 @@
   function editTap(g, hit) {
     var L = S.lineById(state, ui.editing);
     if (!L) return;
+    flushTrack();
     var created = false, before = state.balance, sid;
     if (hit) sid = hit.id;
     else {
@@ -1505,15 +1506,38 @@
       updateHud(); if (done) done();
     });
   }
+  /* v171: a stop added while building is drawn at once: only this line gets its new shape before the next frame. The rest follows right after: the
+     Undo copy and the automatic name, and, when no stop was added for a moment, all the lines laid side by side again (relayout). */
+  var trackLater = 0, layLater = 0;
+  function flushTrack() {   // before anything else changes the network, so that every stop has its own Undo
+    if (!trackLater) return;
+    clearTimeout(trackLater); trackLater = 0;
+    if (state) { undoTrack(); updateAutoNames(); renderBanner(); }
+  }
+  function quickLayout(L) {
+    var old = gfx.get(L.id), t = old ? old.t : 0, sMap = S.stationMap(state);
+    if (L.stations.length < 2) { gfx.set(L.id, { segs: [], base: [], path: [], len: 0, baseLen: 0, t: t }); return; }
+    var pts = L.stations.map(function (id) { return sMap.get(id); }), base = R.buildBasePath(pts, L.flips, false), len = R.pathLength(base);
+    gfx.set(L.id, { segs: R.buildSegments(pts, L.flips, false), base: base, path: base, len: len, baseLen: len, t: t });
+  }
+  function editChange(L) {
+    quickLayout(L); pace.last = 0;   // paint the very next frame
+    if (!trackLater) trackLater = setTimeout(flushTrack, 120);
+    clearTimeout(layLater); layLater = setTimeout(function () { layLater = 0; relayout(); }, 400);
+    updateHud(); renderSheet(); renderBanner(); scheduleSave(); statsSoon();
+  }
+  function statsSoon() { clearTimeout(calcSoon); calcSoon = setTimeout(function () { calcSoon = 0; requestStats(); }, 2500); }
   function afterChange() {
+    var eL = ui.editing && calc.ok && !ui.undoing ? S.lineById(state, ui.editing) : null;
+    if (eL && !MODES[eL.mode].straight) return editChange(eL);
+    clearTimeout(trackLater); trackLater = 0; clearTimeout(layLater); layLater = 0;
     undoTrack();
     relayout();
     updateAutoNames();
     // v170: while a line is being built the numbers wait until no stop was added for 2.5 s (every stop had the whole network worked out, on a phone on the
     // chip that also draws the map), and the goals wait until the line is done (Done comes here too) or the day ends
-    clearTimeout(calcSoon); calcSoon = 0;
-    if (ui.editing && calc.ok) calcSoon = setTimeout(function () { calcSoon = 0; requestStats(); }, 2500);
-    else { var st = state; requestStats(function () { checkSliced(st); }); }
+    if (ui.editing && calc.ok) statsSoon();
+    else { clearTimeout(calcSoon); calcSoon = 0; var st = state; requestStats(function () { checkSliced(st); }); }
     updateHud(); renderSheet(); renderBanner(); scheduleSave();
   }
   function handleEvents(events) {
@@ -1544,6 +1568,7 @@
   }
 
   function dayEnd() {
+    flushTrack();
     var st = state, later = calc.ok && !calc.busy, events = S.endDay(state, { later: calc.ok, growLater: later });
     handleEvents(events); undoMark();
     if (state.balance < 0 && !state.over) toast('You are in debt. ' + (BAL.bankruptDays - state.negDays) + ' more day(s) and you go bankrupt', 4200);
@@ -2026,6 +2051,7 @@
     renderDock();
   }
   function doRedo() {
+    flushTrack();
     var r = undo.redo.pop(); if (!r || !state) { toast('Nothing to redo'); return; }
     undo.stack.push({ snap: undo.cur, cost: r.cost, label: r.label });
     undoRestore(r.snap);
@@ -2035,6 +2061,7 @@
     showUndo(true);
   }
   function doUndo() {
+    flushTrack();
     var e = undo.stack.pop(); if (!e || !state) { toast('Nothing to undo'); return; }
     undo.redo.push({ snap: undo.cur, cost: e.cost, label: e.label });   // v130: so it can be redone
     undoRestore(e.snap);
