@@ -3495,6 +3495,14 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
       { s: 20, n: 43.6, w: 100, e: 146 },       // eastern Asia (v151: up to 43.6° N, where the box below starts: Beijing's north and its airport, Shenyang, Sapporo were outside)
       { s: -8, n: 20, w: 96, e: 125 },          // south-east Asia
       { s: 42.3, n: 43.6, w: 131, e: 140 },     // v147: Vladivostok (China and North Korea next to it are on this server too)
+      // v184: the gap between these boxes (every place named was found on the server); they overlap a little, so a square on a seam fits in one
+      { s: 36.8, n: 44, w: 51, e: 100.3 },      // Central Asia and western China (Almaty, Bishkek, Tashkent, Dushanbe, Ashgabat, Aktau, Kashgar, Urumqi)
+      { s: 29.7, n: 37.2, w: 60, e: 100.3 },    // Afghanistan, Pakistan's north, Kashmir, Tibet (Kabul, Lahore, Islamabad, Lhasa)
+      { s: 22, n: 30, w: 59.7, e: 68.3 },       // Karachi
+      { s: 19.8, n: 30, w: 91.7, e: 100.3 },    // Assam, northern Myanmar, Yunnan
+      { s: 29.7, n: 41.2, w: 45, e: 60.3 },     // Iran and Azerbaijan (Tehran, Mashhad, Tabriz, Baku); east of Turkey
+      { s: 29.7, n: 36.9, w: 42.5, e: 45.3 },   // Iraq (Baghdad); south of Turkey
+      { s: 40.05, n: 41.4, w: 44, e: 45.3 }, { s: 41.2, n: 42.4, w: 43.7, e: 46.4 },   // Yerevan, Tbilisi
       { s: 43.6, n: 82, w: 40, e: 180 }         // v147: Russia east of 40° E (Kazan, Samara, Yekaterinburg, Novosibirsk), Kazakhstan, Mongolia; north of Georgia and Azerbaijan
     ] },
     { url: 'https://ovp.dresel.systems/api-na/interpreter', trustEmpty: true, boxes: [{ s: 19, n: 50, w: -125, e: -88 }, { s: 30.5, n: 50, w: -88.5, e: -66 }, { s: 24.3, n: 30.6, w: -83, e: -79.6 }, { s: 29, n: 30.6, w: -88, e: -83 }, { s: 18.6, n: 22.5, w: -160.6, e: -154.6 }, { s: 15.7, n: 19.1, w: -105.6, e: -92.4 }, { s: 18.55, n: 21.7, w: -92.4, e: -86.7 }] },   // v150: Florida out to 79.6° W (Miami Beach and its sea; the Bahamas are on another server) and down to Key West, plus the Panhandle; v122: also Hawaii; v126: southern Mexico (Córdoba, Oaxaca, Acapulco) and the Yucatán, clear of Guatemala and Belize   // v81: also the Midwest, the east coast and Florida (keeping clear of the Bahamas and Cuba)   // Mexico and the USA
