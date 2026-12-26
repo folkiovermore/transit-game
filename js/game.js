@@ -3486,6 +3486,9 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
       { s: 34.5, n: 35.8, w: 32.2, e: 34.7 }, { s: 35.5, n: 36.25, w: 14.0, e: 14.9 }, { s: 34.7, n: 36, w: 23.4, e: 27.4 },   // Cyprus, Malta (v145: with 25 km of sea all round, for Luqa airport's reach), Crete and Karpathos
       { s: 32.3, n: 33.2, w: -17.4, e: -16.2 }, { s: 36.8, n: 39.8, w: -31.4, e: -24.9 },   // Madeira, Azores (v147: the Canary Islands are on the Africa server, tested)
       { s: 76.3, n: 80.9, w: 10, e: 34 },   // Svalbard
+      // v185: holes between the boxes, found by checking every town of 15,000+ in data/cities.json; each was tested on its server
+      { s: 55.2, n: 56.2, w: 24, e: 27.5 }, { s: 36.9, n: 37.6, w: 36.7, e: 40.5 }, { s: 36.2, n: 37.6, w: 35.9, e: 36.4 }, { s: 37.2, n: 37.6, w: 40.4, e: 41.7 }, { s: 37.4, n: 39.7, w: 41.6, e: 44.1 },   // Panevėžys, south-eastern Turkey
+      { s: 68.4, n: 71.4, w: 23.9, e: 31.3 }, { s: 69.9, n: 71.4, w: 14, e: 24.1 }, { s: 66, n: 70, w: 27.9, e: 42 }, { s: 41.6, n: 55.9, w: 23.7, e: 24.3 }, { s: 44.3, n: 44.7, w: 33.3, e: 35.2 }, { s: 43.35, n: 43.6, w: 39.5, e: 40 },   // northern Norway, Murmansk
       { s: 44.5, n: 70, w: 27.5, e: 44.9 }, { s: 43.4, n: 44.5, w: 38.5, e: 40 }] },   // v147: European Russia west of 45° E (Moscow, St Petersburg, Volgograd, Rostov), tested on the server: it has data up to 45° E; and Sochi, short of Abkhazia
     // v62: the same operator runs one server per continent (Geofabrik extracts). The rectangles are deliberately cautious and stay clear of the borders between extracts.
     { url: 'https://ovp.dresel.systems/api-as/interpreter', trustEmpty: true, boxes: [
@@ -3495,6 +3498,13 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
       { s: 20, n: 43.6, w: 100, e: 146 },       // eastern Asia (v151: up to 43.6° N, where the box below starts: Beijing's north and its airport, Shenyang, Sapporo were outside)
       { s: -8, n: 20, w: 96, e: 125 },          // south-east Asia
       { s: 42.3, n: 43.6, w: 131, e: 140 },     // v147: Vladivostok (China and North Korea next to it are on this server too)
+      // v185: holes between the boxes, found by checking every town of 15,000+ in data/cities.json; each was tested on its server
+      { s: 27.6, n: 33.4, w: 34.9, e: 44.2 }, { s: 23.5, n: 27.8, w: 35.6, e: 44.2 }, { s: 20.5, n: 23.7, w: 38, e: 44.2 }, { s: 17.9, n: 20.7, w: 39.3, e: 44.2 },   // Jordan and western Saudi Arabia (Jeddah, Mecca, Medina)
+      { s: 13.6, n: 18.1, w: 42.2, e: 44.2 }, { s: 12.6, n: 13.8, w: 43.2, e: 44.2 },   // western Yemen
+      { s: 33.1, n: 35.8, w: 35.1, e: 42.7 }, { s: 35.6, n: 36.6, w: 36.9, e: 42.7 }, { s: 35.6, n: 36.2, w: 36.6, e: 37.1 },   // Lebanon and Syria
+      { s: 5.8, n: 8.2, w: 79.4, e: 82.1 }, { s: -1, n: 8.2, w: 72.5, e: 74 }, { s: 6, n: 20.1, w: 91.9, e: 96.2 }, { s: 1, n: 6.4, w: 94.8, e: 96.2 },   // Sri Lanka, the Maldives, Andaman Islands and western Myanmar, Aceh
+      { s: 4.4, n: 20, w: 124.8, e: 127.3 }, { s: -9.2, n: 4.6, w: 124.8, e: 140.95 }, { s: -11.1, n: -7.8, w: 105, e: 127.4 },   // the eastern Philippines, eastern Indonesia, Bali to Timor
+      { s: 41.5, n: 42.6, w: 41.5, e: 43.8 }, { s: 40.6, n: 41.55, w: 43.72, e: 44.15 }, { s: 36.8, n: 39.3, w: 44.85, e: 45.2 }, { s: 42.3, n: 43.7, w: 43.2, e: 48.8 }, { s: 41.1, n: 42.5, w: 46.2, e: 51.2 },   // western Georgia, Gyumri, Khoy, the Russian Caucasus and northern Azerbaijan
       // v184: the gap between these boxes (every place named was found on the server); they overlap a little, so a square on a seam fits in one
       { s: 36.8, n: 44, w: 51, e: 100.3 },      // Central Asia and western China (Almaty, Bishkek, Tashkent, Dushanbe, Ashgabat, Aktau, Kashgar, Urumqi)
       { s: 29.7, n: 37.2, w: 60, e: 100.3 },    // Afghanistan, Pakistan's north, Kashmir, Tibet (Kabul, Lahore, Islamabad, Lhasa)
@@ -3505,14 +3515,22 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
       { s: 40.05, n: 41.4, w: 44, e: 45.3 }, { s: 41.2, n: 42.4, w: 43.7, e: 46.4 },   // Yerevan, Tbilisi
       { s: 43.6, n: 82, w: 40, e: 180 }         // v147: Russia east of 40° E (Kazan, Samara, Yekaterinburg, Novosibirsk), Kazakhstan, Mongolia; north of Georgia and Azerbaijan
     ] },
-    { url: 'https://ovp.dresel.systems/api-na/interpreter', trustEmpty: true, boxes: [{ s: 19, n: 50, w: -125, e: -88 }, { s: 30.5, n: 50, w: -88.5, e: -66 }, { s: 24.3, n: 30.6, w: -83, e: -79.6 }, { s: 29, n: 30.6, w: -88, e: -83 }, { s: 18.6, n: 22.5, w: -160.6, e: -154.6 }, { s: 15.7, n: 19.1, w: -105.6, e: -92.4 }, { s: 18.55, n: 21.7, w: -92.4, e: -86.7 }] },   // v150: Florida out to 79.6° W (Miami Beach and its sea; the Bahamas are on another server) and down to Key West, plus the Panhandle; v122: also Hawaii; v126: southern Mexico (Córdoba, Oaxaca, Acapulco) and the Yucatán, clear of Guatemala and Belize   // v81: also the Midwest, the east coast and Florida (keeping clear of the Bahamas and Cuba)   // Mexico and the USA
+    { url: 'https://ovp.dresel.systems/api-na/interpreter', trustEmpty: true, boxes: [{ s: 19, n: 50, w: -125, e: -88 }, { s: 30.5, n: 50, w: -88.5, e: -66 }, { s: 24.3, n: 30.6, w: -83, e: -79.6 }, { s: 29, n: 30.6, w: -88, e: -83 }, { s: 18.6, n: 22.5, w: -160.6, e: -154.6 }, { s: 15.7, n: 19.1, w: -105.6, e: -92.4 }, { s: 18.55, n: 21.7, w: -92.4, e: -86.7 },
+      // v185: holes between the boxes, found by checking every town of 15,000+ in data/cities.json; each was tested on its server
+      { s: 43, n: 52, w: -66.2, e: -52 }, { s: 49.8, n: 83, w: -141, e: -52 }, { s: 51, n: 71.5, w: -170, e: -140 }, { s: 59, n: 83.6, w: -60, e: -26 },   // Atlantic Canada, the rest of Canada (Calgary, Edmonton), Alaska, Greenland
+      { s: 32, n: 32.7, w: -65.2, e: -64.4 }, { s: 14.4, n: 15.8, w: -94, e: -92.2 }, { s: 15.6, n: 16.2, w: -94, e: -91.9 }, { s: 16.1, n: 18.7, w: -94, e: -91.4 }, { s: 48.2, n: 49.9, w: -129, e: -124.8 }, { s: 18.47, n: 18.7, w: -89.2, e: -87.6 }] },   // v150: Florida out to 79.6° W (Miami Beach and its sea; the Bahamas are on another server) and down to Key West, plus the Panhandle; v122: also Hawaii; v126: southern Mexico (Córdoba, Oaxaca, Acapulco) and the Yucatán, clear of Guatemala and Belize   // v81: also the Midwest, the east coast and Florida (keeping clear of the Bahamas and Cuba)   // Mexico and the USA
     // v79: Africa, South America and Oceania. Again cautious rectangles that stay clear of other continents (Spain, Sinai, Yemen, Panama, New Guinea).
     { url: 'https://ovp.dresel.systems/api-af/interpreter', trustEmpty: true, boxes: [
       { s: 20, n: 27.5, w: -17.5, e: 11 }, { s: 27.5, n: 35.6, w: -13.3, e: 11 },   // Morocco, Algeria, Tunisia (v154: not as far west as Madeira)
       { s: 35.6, n: 37.44, w: -1.2, e: 11.3 },   // v154: the Algerian and Tunisian coast (Algiers, Annaba, Tunis, Bizerte), which the Europe box used to take
       { s: 27.5, n: 29.5, w: -18.3, e: -13.3 },  // v147: the Canary Islands (this server has them, the Europe one does not)
       { s: 21.5, n: 31.7, w: 24.7, e: 33.5 },   // Egypt west of Sinai
-      { s: 11, n: 20, w: -18, e: 37.5 },        // the Sahel and West Africa
+      // v185: holes between the boxes, found by checking every town of 15,000+ in data/cities.json; each was tested on its server
+      { s: 19.9, n: 34.2, w: 10.9, e: 24.9 }, { s: 34, n: 35.8, w: 10.9, e: 11.4 },   // Libya, the Tunisian coast
+      { s: 19.9, n: 21.7, w: 24.7, e: 33.5 }, { s: 27.6, n: 31.7, w: 33.3, e: 34.15 }, { s: 19.9, n: 27.8, w: 33.3, e: 35.4 }, { s: 19.9, n: 23.6, w: 35.2, e: 37.5 },   // northern Sudan, Sinai, the Egyptian Red Sea coast
+      { s: 10.8, n: 15, w: 37.4, e: 42.4 }, { s: 14.8, n: 18.1, w: 37.4, e: 40.8 }, { s: 17.9, n: 20, w: 37.4, e: 38.8 }, { s: 10.8, n: 12.55, w: 42.2, e: 43.4 }, { s: 10.8, n: 12.1, w: 43.2, e: 52 },   // eastern Ethiopia, Eritrea, Djibouti, northern Somalia
+      { s: 35.5, n: 35.95, w: -6.3, e: -4.9 }, { s: 14.6, n: 17.4, w: -25.6, e: -22.5 }, { s: -26, n: 0, w: 51.8, e: 64 },   // Tangier, Cape Verde, Mauritius, Réunion and the Seychelles
+      { s: 10.9, n: 20, w: -18, e: 37.5 },        // the Sahel and West Africa
       { s: -35, n: 11, w: -18, e: 52 }          // the rest of Africa south of the Horn
     ] },
     // v156: Central America and the Caribbean (tested on the server: Nassau, Havana, Kingston, Santo Domingo, Port-au-Prince, San Juan, Belize,
@@ -3522,11 +3540,15 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
       { s: 20.9, n: 27.3, w: -79.4, e: -72.6, sea: true },   // v162: sea = true: every island in the box was found on this server, so "nothing here" is sea and is taken at once. The Bahamas (Nassau, Freeport, Bimini) and eastern Cuba
       { s: 19.8, n: 23.3, w: -85, e: -72.6, sea: true },     // Cuba (Havana)
       { s: 17.5, n: 20.2, w: -78.5, e: -65.2, sea: true },   // Jamaica, Haiti, the Dominican Republic, Puerto Rico
+      // v185: holes between the boxes, found by checking every town of 15,000+ in data/cities.json; each was tested on its server
+      { s: 12.5, n: 18.8, w: -65.4, e: -59.2, sea: true }, { s: 13.9, n: 15.2, w: -92.1, e: -91.4 },   // the Lesser Antilles, western Guatemala
       { s: 7, n: 13.9, w: -92.3, e: -77.4 },      // El Salvador, Honduras, Nicaragua, Costa Rica, Panama, the Guatemalan coast
       { s: 13.9, n: 15.9, w: -91.5, e: -83 }, { s: 15.9, n: 17.8, w: -91.4, e: -83 }, { s: 17.8, n: 18.1, w: -89.15, e: -87.4 }   // Guatemala, Belize
     ] },
-    { url: 'https://ovp.dresel.systems/api-sa/interpreter', trustEmpty: true, boxes: [{ s: -56, n: 7, w: -82, e: -34 }, { s: 7, n: 12.5, w: -76.5, e: -59 }] },
-    { url: 'https://ovp.dresel.systems/api-oc/interpreter', trustEmpty: true, boxes: [{ s: -44, n: -11, w: 112, e: 154 }, { s: -48, n: -34, w: 166, e: 179 }] }
+    { url: 'https://ovp.dresel.systems/api-sa/interpreter', trustEmpty: true, boxes: [{ s: -56, n: 7, w: -82, e: -34 }, { s: 7, n: 12.5, w: -76.5, e: -59 }, { s: -2, n: 1.2, w: -92.3, e: -89 }, { s: 6.5, n: 8.7, w: -77.2, e: -59 }] },
+    { url: 'https://ovp.dresel.systems/api-oc/interpreter', trustEmpty: true, boxes: [{ s: -44, n: -11, w: 112, e: 154 }, { s: -48, n: -34, w: 166, e: 179 },
+      // v185: holes between the boxes, found by checking every town of 15,000+ in data/cities.json; each was tested on its server
+      { s: -12, n: 0, w: 141.05, e: 156.2 }, { s: -34.2, n: 5, w: 153.8, e: 180 }, { s: -30, n: 5, w: -180, e: -129 }, { s: 0, n: 21, w: 129.6, e: 172.5 }, { s: -45, n: -43, w: -177.6, e: -175 }] }   // Papua New Guinea, the Pacific islands (Fiji, Samoa, Tahiti, New Caledonia, Guam, Palau)
   ];
   function inBox(b, r) { var E = 1e-6; return b.s >= r.s - E && b.n <= r.n + E && b.w >= r.w - E && b.e <= r.e + E; }   // v145: a square ending at 14.7 works out as 14.700000000000001, which used to count as outside a box ending at 14.7
   function trustsEmpty(srv, b) { return !!srv.trustEmpty || !!(b && srv.boxes && srv.boxes.some(function (r) { return r.sea && inBox(b, r); })); }
