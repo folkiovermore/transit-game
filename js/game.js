@@ -275,14 +275,14 @@
         if (map.getZoom() >= LOAD_ZOOM) {
           var x0 = Math.max(a.x, 0), x1 = Math.min(c.x, V.w), y0 = Math.max(a.y, 0), y1 = Math.min(c.y, V.h);
           if (x1 - x0 > 120 && y1 - y0 > 40) {
-            var msg = chunkFailed[k] && Date.now() - chunkFailed[k] < 90000 ? 'Could not load, retrying soon' : 'Loading homes and jobs…';
+            var msg = inFlight[k] ? 'Loading homes and jobs…' : bulk.on && chunkFailed[k] && Date.now() - chunkFailed[k] < 90000 ? 'Could not load, retrying soon' : 'Homes and jobs not loaded';
             ctx.fillStyle = 'rgba(255,255,255,0.75)'; ctx.fillText(msg, (x0 + x1) / 2, (y0 + y1) / 2);
           }
         }
       }
     });
     if (OX === ui.mainOX && map.getZoom() < LOAD_ZOOM && keys.some(function (k) { return !(state.chunks && state.chunks[k]); })) {
-      ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.fillText('Zoom in closer to load homes and jobs in the dark areas', V.w / 2, V.h * 0.3);
+      ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.fillText('Dark areas: homes and jobs not loaded yet', V.w / 2, V.h * 0.3);
     }
     ctx.restore();
   }
@@ -3101,7 +3101,7 @@
     switch (act) {
       case 'speed': bulk.speed = Math.max(1, Math.min(3, id)); try { window.localStorage.setItem('transit-game-loadspeed', String(bulk.speed)); } catch (e2) { /* ignore */ } renderSheet(); setTimeout(ensureView, 50); break;
       case 'skiparea': skipLoading(); break;
-      case 'unskip': skippedKeys = {}; chunkFailed = {}; setTimeout(ensureView, 50); renderSheet(); break;
+      case 'unskip': skippedKeys = {}; chunkFailed = {}; bulk.on = true; setTimeout(ensureView, 50); renderSheet(); break;
       case 'loadfirst': bulk.first = bulk.first === id ? null : id; bulk.on = true; chunkFailed = {}; setTimeout(ensureView, 50); renderSheet(); break;
       case 'mapbright': ui.view.bright = id; saveView(); setTiles(); renderSheet(); break;
       case 'rebalance': rebalanceNow(); break;
@@ -3700,11 +3700,10 @@
     }
     else if (ni.missing.length && bulk.on) h += '<span class="muted">Waiting for the next area…</span>';
     else if (!ni.missing.length) h += '<span class="muted">Everything your stops can reach is loaded.</span>';
-    else h += '<span class="muted">' + ni.missing.length + ' areas around your stops are not loaded yet. They load when you look at them, or all at once below.</span>';
-    if (bulk.on && ni.missing.length) h += '<span class="muted small">While this runs, moving around the map does not load anything extra.</span>';
+    else h += '<span class="muted">' + ni.missing.length + ' areas around your stops are not loaded yet. Tap the button below to load them.</span>';
     var nSkipped = ni.missing.filter(function (k) { return skippedKeys[k]; }).length;
     if (nSkipped) h += '<span class="muted small">' + nSkipped + ' area' + (nSkipped > 1 ? 's' : '') + ' skipped.</span><button type="button" class="btn" data-act="unskip">Try the skipped areas again</button>';
-    if (failed) h += '<span class="neg small">' + failed + ' area' + (failed > 1 ? 's' : '') + ' failed and will be tried again soon.</span>';
+    if (failed) h += '<span class="neg small">' + failed + ' area' + (failed > 1 ? 's' : '') + (bulk.on ? ' failed and will be tried again soon.</span>' : ' failed.</span>');
     if (ni.per.length) {
       h += '<span class="muted small"><b>Missing data near</b></span>';
       h += '<span class="muted small">Tap a stop to load its area first.</span>';
@@ -3744,15 +3743,7 @@
     if ($('start').className.indexOf('hidden') < 0) return;
     var c = map.getCenter(), now = Date.now(), keys = [], coreOrder = false;
     function fresh(k) { return !(state.chunks && state.chunks[k]) && !inFlight[k] && !skippedKeys[k] && !(chunkFailed[k] && now - chunkFailed[k] < 90000); }
-    if (map.getZoom() >= LOAD_ZOOM && !bulk.on) {   // while the queue runs, looking around the map loads nothing; it resumes when the queue is done or stopped
-      var bd = map.getBounds(), sh = 360 * Math.floor((c.lng + 180) / 360), bw = bd.getWest() - sh, be = bd.getEast() - sh;   // v113: past 180° the view is on another copy of the world
-      c = L.latLng(c.lat, c.lng - sh);
-      keys = TGOsm.chunksIn({ s: bd.getSouth(), n: bd.getNorth(), w: Math.max(-180, bw), e: Math.min(180, be) });
-      if (bw < -180) keys = keys.concat(TGOsm.chunksIn({ s: bd.getSouth(), n: bd.getNorth(), w: bw + 360, e: 180 }));
-      if (be > 180) keys = keys.concat(TGOsm.chunksIn({ s: bd.getSouth(), n: bd.getNorth(), w: -180, e: be - 360 }));
-      keys = keys.filter(fresh);
-    }
-    if (!keys.length && bulk.on) {
+    if (bulk.on) {   // v180: only when a load button in Menu was tapped; looking around the map loads nothing
       var ni = needInfo();
       bulk.left = ni.missing.length;
       if (bulk.core) {   // first the one area under each stop (airports first), so every stop has some demand before the wide areas load
@@ -3768,7 +3759,7 @@
       if (!keys.length && ni.missing.length && ni.missing.every(function (k) { return skippedKeys[k]; })) { bulk.on = false; toast('Queue finished. Some areas were skipped.', 3500); if (ui.sheet === 'save') renderSheet(); }
       if (!ni.missing.length) { bulk.on = false; toast('All the data around your stops is loaded', 3500); if (ui.sheet === 'save') renderSheet(); }
     }
-    var room = (bulk.on ? bulk.speed : 1) - nBusy();
+    var room = bulk.speed - nBusy();
     if (!keys.length || room <= 0) return;
     if (!coreOrder) keys.sort(function (a, b) {
       function d(k) { var x = TGOsm.chunkBox(k); return Math.hypot((x.s + x.n) / 2 - c.lat, ((x.w + x.e) / 2 - c.lng) * Math.cos(c.lat * Math.PI / 180)); }
@@ -3999,7 +3990,6 @@
     resizeCanvas();
     map.on('resize', resizeCanvas);
     window.addEventListener('resize', function () { map.invalidateSize(); resizeCanvas(); });
-    map.on('moveend', function () { clearTimeout(chunkTimer); chunkTimer = setTimeout(ensureView, 600); });
     map.on('click', function (e) { onTap(e.containerPoint); });
     map.on('mousemove', function (e) { ui.hover = e.containerPoint; });
     map.on('mouseout', function () { ui.hover = null; });
