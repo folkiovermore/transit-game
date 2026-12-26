@@ -1489,7 +1489,7 @@
   // The heavy calculation (computeNetwork) runs in js/worker.js so the map never freezes. The screen keeps the last numbers
   // until the new ones arrive (well under a second on a PC). If workers are not available (the test build in Claude, an old
   // browser) or the worker fails or takes over 25 s, it falls back to calculating here as before.
-  var calc = { w: null, ok: false, busy: false, again: false, seq: 0, cbs: [], forState: null, timer: 0, lastMs: 0 };
+  var calc = { w: null, ok: false, busy: false, again: false, stale: false, seq: 0, cbs: [], forState: null, timer: 0, lastMs: 0 };
   function initCalc() {
     if (calc.w || typeof Worker === 'undefined' || location.protocol === 'file:') return;
     try {
@@ -1535,8 +1535,7 @@
   function putCalc(a, o, b) { a[o] = b.x; a[o + 1] = b.y; a[o + 2] = b.pop; a[o + 3] = b.jobs; }
   function sendCalc(growFirst) {
     var st = state, seq = ++calc.seq;
-    clearTimeout(calcSoon); calcSoon = 0;   // these are the latest numbers
-    clearTimeout(areaSoon); areaSoon = 0; calc.area = false;   // v172: and they include every area loaded so far
+    calc.stale = false;   // v182: these include every change and every area loaded so far
     calc.busy = true; calc.forState = st;
     clearTimeout(calc.timer);
     function gone() {   // another game was opened meanwhile, or the worker failed
@@ -1574,7 +1573,6 @@
     state.stats = d.stats;
     if (d.served) { try { Object.defineProperty(state.stats, '_served', { value: d.served, enumerable: false, configurable: true }); } catch (e) { /* ignore */ } }   // v127: for tomorrow's growth
     calcDone();
-    if (calc.area && !calc.busy) { calc.area = false; areaStats(); }   // v172: an area that loaded meanwhile
   }
   function calcDone() {
     var cbs = calc.cbs; calc.cbs = [];
@@ -1587,27 +1585,18 @@
   function requestStats(then, growFirst) {
     if (then) calc.cbs.push(then);
     if (!state) return;
-    if (!calc.ok) { state.stats = S.computeNetwork(state); calcDone(); return; }
+    if (!calc.ok) { calc.stale = false; state.stats = S.computeNetwork(state); calcDone(); return; }
     if (calc.busy) { calc.again = true; return; }   // (a day only ends when it is not busy, so growFirst never gets lost here)
     sendCalc(growFirst);
   }
 
-  /* v172: a map area has loaded. If a calculation is running, it finishes and counts, and the new area goes into the next one after a short pause.
-     Before, every area made the running one start over: while areas kept coming, no numbers ever arrived and the day could not end. */
-  /* v181: while the loading queue runs, the new areas wait for the end of the day or of the queue, or a minute: every area means a full calculation, and
-     they ran back to back, which kept a phone busy all the time and made the end of the day wait. */
-  var AREA_WAIT = 2500, AREA_WAIT_BULK = 60000, areaSoon = 0;
-  function areaStats() {
-    if (!calc.ok) { requestStats(); return; }
-    if (calc.busy) { calc.area = true; return; }
-    if (!areaSoon) areaSoon = setTimeout(function () { areaSoon = 0; if (calc.busy) calc.area = true; else requestStats(); }, bulk.on ? AREA_WAIT_BULK : AREA_WAIT);
-  }
-  function bulkOver() {   // the queue ended or was stopped: the areas that still wait are counted now
-    bulk.on = false; if (areaSoon) { clearTimeout(areaSoon); areaSoon = 0; areaStats(); }
-  }
+  /* v182: riders and money are worked out only when a day ends (and when a game is opened or Fix crowding needs them). Everything that changes in between,
+     what you build, vehicles and map areas that load, waits for that: calc.stale says that there is something the shown numbers do not count yet.
+     Before, every change and (until v181) every loaded area started a calculation, which kept a phone busy. */
+  function areaStats() { calc.stale = true; }
 
   /* ---------- state changes ---------- */
-  var calcSoon = 0;
+  var goalSoon = 0;
   /* v166, v170: the check of goals, requests and badges, a few at a time. Money it pays is kept out of the next Undo. */
   function checkSliced(st, done) {
     if (!window.TGGoals || st !== state) { if (done) done(); return; }
@@ -1637,9 +1626,12 @@
     quickLayout(L); pace.last = 0;   // paint the very next frame
     if (!trackLater) trackLater = setTimeout(flushTrack, 120);
     clearTimeout(layLater); layLater = setTimeout(function () { layLater = 0; relayout(); }, 400);
-    updateHud(); renderSheet(); renderBanner(); scheduleSave(); statsSoon();
+    updateHud(); renderSheet(); renderBanner(); scheduleSave(); calc.stale = true;
   }
-  function statsSoon() { clearTimeout(calcSoon); calcSoon = setTimeout(function () { calcSoon = 0; requestStats(); }, 2500); }
+  function goalsSoon() {   // v182: a finished request or goal is still noticed right after building, not only when the day ends
+    clearTimeout(goalSoon); var st = state;
+    goalSoon = setTimeout(function () { goalSoon = 0; if (!ui.editing) checkSliced(st); }, 500);
+  }
   function afterChange() {
     var eL = ui.editing && calc.ok && !ui.undoing ? S.lineById(state, ui.editing) : null;
     if (eL && !MODES[eL.mode].straight) return editChange(eL);
@@ -1647,10 +1639,8 @@
     undoTrack();
     relayout();
     updateAutoNames();
-    // v170: while a line is being built the numbers wait until no stop was added for 2.5 s (every stop had the whole network worked out, on a phone on the
-    // chip that also draws the map), and the goals wait until the line is done (Done comes here too) or the day ends
-    if (ui.editing && calc.ok) statsSoon();
-    else { clearTimeout(calcSoon); calcSoon = 0; var st = state; requestStats(function () { checkSliced(st); }); }
+    calc.stale = true;   // v182: counted when the day ends
+    if (!ui.editing) goalsSoon();   // while a line is being built the goals wait until it is done (Done comes here too)
     updateHud(); renderSheet(); renderBanner(); scheduleSave();
   }
   function handleEvents(events) {
@@ -2896,7 +2886,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
     return P;
   }
   function fixCrowding(only) {
-    if (calcSoon) requestStats();
+    if (calc.stale) requestStats();   // these must be the latest numbers
     if (calc.busy) {   // the numbers do not count the latest change yet: buying on them could buy twice
       toast('Working out the latest numbers first…', 2500);
       var st0 = state; calc.cbs.push(function () { if (state === st0) fixCrowding(only); }); return;
@@ -3026,6 +3016,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
       '<div><b>' + fmt(ls.cost) + '</b><span>running cost / day</span></div>' +
       '<div><b>' + num(lc.popReached) + '</b><span>residents near stops</span></div>' +
       '<div><b>' + num(lc.jobsReached) + '</b><span>jobs near stops</span></div></div>';
+    if (calc.stale) h += '<p class="muted small">Riders and profit update at the end of the day.</p>';   // v182
     var tier = S.tierOf(L);
     h += '<div class="tierrow"><span><b>' + esc(tier.name) + '</b> <span class="muted">· ' + S.vehCap(L) + ' places each · ' + fmt(S.vehPrice(L)) + ' to buy · ' + fmt(S.vehDay(L)) + '/day</span></span>' +
       (S.TIERS[L.mode] ? '<button type="button" class="btn small" data-act="tiers">' + (ui.pickingTier ? 'Close' : 'Change type') + '</button>' : '') + '</div>';
@@ -3117,7 +3108,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
       case 'mapbright': ui.view.bright = id; saveView(); setTiles(); renderSheet(); break;
       case 'rebalance': rebalanceNow(); break;
       case 'corefirst': bulk.core = !bulk.core; if (bulk.core) { bulk.on = true; chunkFailed = {}; setTimeout(ensureView, 50); } renderSheet(); break;
-      case 'bulkload': if (bulk.on) bulkOver(); else bulk.on = true; if (!bulk.on) bulk.core = false; if (bulk.on) { chunkFailed = {}; setTimeout(ensureView, 50); } renderSheet(); break;
+      case 'bulkload': if (bulk.on) bulk.on = false; else bulk.on = true; if (!bulk.on) bulk.core = false; if (bulk.on) { chunkFailed = {}; setTimeout(ensureView, 50); } renderSheet(); break;
       case 'set': {
         var key = t.getAttribute('data-key');
         if (key === 'demand') { ui.showDemand = !ui.showDemand; if (ui.showDemand) ui.legendHidden = false; }
@@ -3792,8 +3783,8 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
       if (bulk.first && !pri) bulk.first = null;                       // that stop is fully loaded
       if (pri) { keys = pri.keys.filter(fresh); if (keys.length) c = pri.ll; }
       if (!keys.length) keys = ni.missing.filter(fresh);
-      if (!keys.length && ni.missing.length && ni.missing.every(function (k) { return skippedKeys[k]; })) { bulkOver(); toast('Queue finished. Some areas were skipped.', 3500); if (ui.sheet === 'save') renderSheet(); }
-      if (!ni.missing.length) { bulkOver(); toast('All the data around your stops is loaded', 3500); if (ui.sheet === 'save') renderSheet(); }
+      if (!keys.length && ni.missing.length && ni.missing.every(function (k) { return skippedKeys[k]; })) { bulk.on = false; toast('Queue finished. Some areas were skipped.', 3500); if (ui.sheet === 'save') renderSheet(); }
+      if (!ni.missing.length) { bulk.on = false; toast('All the data around your stops is loaded', 3500); if (ui.sheet === 'save') renderSheet(); }
     }
     var room = bulk.speed - nBusy();
     if (!keys.length || room <= 0) return;
