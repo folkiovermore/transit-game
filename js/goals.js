@@ -2132,6 +2132,31 @@
     var other = parts.filter(function (x) { return normName(x).indexOf(normName(nearName)) < 0 && normName(nearName).indexOf(normName(x)) < 0; });
     return other.length ? other[other.length - 1] : null;
   }
+  /* v179: the names of a ferry's two ends. The nearest town is often the same for both (Ellis Island and Liberty Island are both nearest to the Financial
+     District), and the map's own two names are not always in the order of the ends. So they are matched by the other ferries that use the same pier. */
+  function ferryParts(f) {
+    if (f.aName && f.bName) return [f.aName, f.bName];
+    var p = String(f.name || '').split(/\s+(?:–|—|-|↔|<->)\s+/).filter(Boolean);
+    return p.length === 2 ? p : null;
+  }
+  function ferryEnds(state, f) {   // -> { a, b } or null when it can't tell
+    var P = ferryParts(f); if (!P || normName(P[0]) === normName(P[1])) return null;
+    function votes(end, name) {
+      return state.ferries.filter(function (o) {
+        if (o === f || o.name === f.name || !(o.a && o.b)) return false;
+        var q = ferryParts(o); if (!q || !(normName(q[0]) === normName(name) || normName(q[1]) === normName(name))) return false;
+        return [o.a, o.b].some(function (e) { return Math.abs(e.x - end.x) < 100 && Math.abs(e.y - end.y) < 100 && distM(state, e, end) < 400; });
+      }).length;
+    }
+    var same = votes(f.a, P[0]) + votes(f.b, P[1]), swap = votes(f.a, P[1]) + votes(f.b, P[0]);
+    return same > swap ? { a: P[0], b: P[1] } : swap > same ? { a: P[1], b: P[0] } : null;
+  }
+  function ferryNames(state, f, toA, from, to, town) {   // -> [from, to]
+    var n0 = placeName(state, from, 15000) || town, n1 = placeName(state, to, 15000) || ferryEndName(f, toA ? 'a' : 'b', n0) || f.name || 'the other side';
+    if (normName(n0) !== normName(n1)) return [n0, n1];
+    var E = ferryEnds(state, f);
+    return E ? (toA ? [E.b, E.a] : [E.a, E.b]) : [n0, 'the other side'];
+  }
   NEW_REQ.ferry = function (state, C0, all, cities) {
     var F = state.ferries; if (!F || !F.length || !all.length) return null;
     var R = ensureReq(state), cand = [], nearS = gridOf(all, 4000);
@@ -2148,8 +2173,8 @@
     for (var tries = 0; tries < 6 && cand.length; tries++) {
       var c = pickWeighted(state, cand, function (q) { return Math.sqrt(q.C.stops.length) * Math.exp(-q.d / 15000); });
       cand.splice(cand.indexOf(c), 1);
-      var fromName = placeName(state, c.from, 15000) || c.C.town, toName = placeName(state, c.to, 15000) || ferryEndName(c.f, c.to === c.f.a ? 'a' : 'b', fromName);
-      var r = reqBase(state, c.C, 'ferry', { spot: { x: c.to.x, y: c.to.y }, r: FERRY_END_M, from: { x: c.from.x, y: c.from.y }, ferryId: c.f.id, fname: c.f.name, place: toName || c.f.name || 'the other side', fromName: fromName || c.C.town, km: c.f.km, pop: 0 });
+      var names = ferryNames(state, c.f, c.to === c.f.a, c.from, c.to, c.C.town);
+      var r = reqBase(state, c.C, 'ferry', { spot: { x: c.to.x, y: c.to.y }, r: FERRY_END_M, from: { x: c.from.x, y: c.from.y }, ferryId: c.f.id, fname: c.f.name, place: names[1], fromName: names[0], km: c.f.km, pop: 0 });
       if (!ferryLine(state, r)) return r;
       R.nid--;   // you already run it
     }
@@ -2377,6 +2402,10 @@
   function checkRequests(state) {
     var R = ensureReq(state), out = [], groups = null, keep = [];
     R.active.forEach(function (r) {
+      if (r.type === 'ferry' && r.from && normName(r.fromName) === normName(r.place)) {   // v179: asked before, with one name for both ends
+        var fr = (state.ferries || []).filter(function (f) { return f.id === r.ferryId; })[0];
+        if (fr) { var nn = ferryNames(state, fr, distM(state, fr.a, r.spot) < distM(state, fr.b, r.spot), r.from, r.spot, r.town); r.fromName = nn[0]; r.place = nn[1]; }
+      }
       groups = groups || netGroups(state);
       var p = reqProgress(state, r, groups);
       if (!p.done && r.type === 'town' && !r.v) {   // v95: requests made before the check above are looked at once; a wrong one is withdrawn with no penalty
