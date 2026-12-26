@@ -85,10 +85,20 @@
     return inside;
   }
 
+  /* v181: the same projection as the map's (Leaflet, spherical Mercator), for the worker: size = world width in game px, cx and cy = the start centre */
+  function projector(size, cx, cy) {
+    var R = 6378137, d = Math.PI / 180, a = 0.5 / (Math.PI * R), top = 85.0511287798;
+    return function (la, lo) {
+      var sin = Math.sin(Math.max(Math.min(top, la), -top) * d);
+      return { x: size * (a * (R * lo * d) + 0.5) - cx, y: size * (-a * (R * Math.log((1 + sin) / (1 - sin)) / 2) + 0.5) - cy };
+    };
+  }
+
   /* Every home and job in the data as a list of weighted points {x, y, pop, jobs}, in game pixels. */
   function collectSamples(elements, proj, mpp) {
     var samples = [];
     (elements || []).forEach(function (el) {
+      if (el.packed) { for (var pi = 0, P = el.packed; pi < P.length; pi += 4) samples.push({ x: P[pi], y: P[pi + 1], pop: P[pi + 2], jobs: P[pi + 3] }); return; }   // v181: already worked out by areaworker.js
       var t = el.tags || {};
       if (el.geometry && t.landuse) {
         var pts = el.geometry.map(function (g) { return proj(g.lat, g.lon); });
@@ -290,7 +300,7 @@
   var api = {
     STOP_TAGS: STOP_TAGS, stopQuery: stopQuery, pickStop: pickStop, stopsBoxQuery: stopsBoxQuery, waterQuery: waterQuery, LANDMARK: LANDMARK, landmarkQuery: landmarkQuery, parseLandmarks: parseLandmarks, ferryQuery: ferryQuery, parseFerries: parseFerries,
     CFG: CFG, bboxFor: bboxFor, buildQuery: buildQuery, chunkAt: chunkAt, chunkBox: chunkBox, chunksIn: chunksIn, unionBox: unionBox,
-    collectSamples: collectSamples, calibrate: calibrate, buildChunkBlocks: buildChunkBlocks
+    projector: projector, collectSamples: collectSamples, calibrate: calibrate, buildChunkBlocks: buildChunkBlocks
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TGOsm = api;

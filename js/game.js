@@ -1594,11 +1594,16 @@
 
   /* v172: a map area has loaded. If a calculation is running, it finishes and counts, and the new area goes into the next one after a short pause.
      Before, every area made the running one start over: while areas kept coming, no numbers ever arrived and the day could not end. */
-  var AREA_WAIT = 2500, areaSoon = 0;
+  /* v181: while the loading queue runs, the new areas wait for the end of the day or of the queue, or a minute: every area means a full calculation, and
+     they ran back to back, which kept a phone busy all the time and made the end of the day wait. */
+  var AREA_WAIT = 2500, AREA_WAIT_BULK = 60000, areaSoon = 0;
   function areaStats() {
     if (!calc.ok) { requestStats(); return; }
     if (calc.busy) { calc.area = true; return; }
-    if (!areaSoon) areaSoon = setTimeout(function () { areaSoon = 0; if (calc.busy) calc.area = true; else requestStats(); }, AREA_WAIT);
+    if (!areaSoon) areaSoon = setTimeout(function () { areaSoon = 0; if (calc.busy) calc.area = true; else requestStats(); }, bulk.on ? AREA_WAIT_BULK : AREA_WAIT);
+  }
+  function bulkOver() {   // the queue ended or was stopped: the areas that still wait are counted now
+    bulk.on = false; if (areaSoon) { clearTimeout(areaSoon); areaSoon = 0; areaStats(); }
   }
 
   /* ---------- state changes ---------- */
@@ -1653,6 +1658,12 @@
     if (achs.length > 2) {   // v83: many at once (for example after an update adds new badges): one message instead of a pile
       events = events.filter(function (e) { return e.type !== 'ach'; });
       toast('🏆 ' + achs.length + ' new achievements: ' + achs.slice(0, 4).map(function (e) { return e.ach.title; }).join(', ') + (achs.length > 4 ? ' and more' : '') + '. See Goals > Achievements.', 7000);
+    }
+    var steps = events.filter(function (e) { return e.type === 'jStep'; });
+    if (steps.length > 1) {   // v181: one new line finished several legs of the journey: say all of them, not only the last
+      events = events.filter(function (e) { return e.type !== 'jStep'; });
+      var sj = steps[0].jour, sn = steps.map(function (e) { return e.city.n; }), sl = sn.pop();
+var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! That joins up ' + sn.concat(sl).join(' and ').replace(/ and (?=.* and )/g, ', ') + ' too, so ' + steps.length + ' legs are done: +' + fmt(sj.stepReward * steps.length) + '. Next: ' + sj.cities[sj.cities.indexOf(steps[steps.length - 1].city) + 1].n + '.', 8000);
     }
     events.forEach(function (ev) {
       if (ev.type === 'unlock') toast(MODES[ev.mode].name + ' unlocked!', 4200);
@@ -2627,7 +2638,7 @@
     if (!cand.length) return;
     var res = S.popFloor(st, cand, function (x, y) { var ll = map.unproject(L.point(centerPx.x + x, centerPx.y + y), Z); return !!loadedKeys[TGOsm.chunkAt(ll.lat, ll.lng)]; });
     if (!res.added) return;
-    scheduleSave(); if (area) areaStats(); else requestStats();
+    scheduleSave(!!area); if (area) areaStats(); else requestStats();
     if (opening || res.added > 20000) {
       var top = res.towns.slice().sort(function (a, b) { return b.add - a.add; }).slice(0, 3).map(function (t) { return t.n + ' +' + num(Math.round(t.add)); });
       toast('Map data is thin in ' + res.towns.length + (res.towns.length === 1 ? ' town' : ' towns') + ': added homes for ' + num(Math.round(res.added)) + ' residents (' + top.join(', ') + ').', 7000);
@@ -3106,7 +3117,7 @@
       case 'mapbright': ui.view.bright = id; saveView(); setTiles(); renderSheet(); break;
       case 'rebalance': rebalanceNow(); break;
       case 'corefirst': bulk.core = !bulk.core; if (bulk.core) { bulk.on = true; chunkFailed = {}; setTimeout(ensureView, 50); } renderSheet(); break;
-      case 'bulkload': bulk.on = !bulk.on; if (!bulk.on) bulk.core = false; if (bulk.on) { chunkFailed = {}; setTimeout(ensureView, 50); } renderSheet(); break;
+      case 'bulkload': if (bulk.on) bulkOver(); else bulk.on = true; if (!bulk.on) bulk.core = false; if (bulk.on) { chunkFailed = {}; setTimeout(ensureView, 50); } renderSheet(); break;
       case 'set': {
         var key = t.getAttribute('data-key');
         if (key === 'demand') { ui.showDemand = !ui.showDemand; if (ui.showDemand) ui.legendHidden = false; }
@@ -3368,8 +3379,8 @@
   // Every change marks the game as needing a save; leaving or hiding the game, and loading a backup, still save at once.
   var AUTOSAVE_MS = 180000, lastSaveAt = 0;
   function daySave() { scheduleSave(); }
-  function scheduleSave() {
-    quickSoon();   // v158
+  function scheduleSave(slow) {
+    if (!slow) quickSoon();   // v158; v181: not for homes that loaded, which the quick save leaves out anyway
     if (saveTimer) return;   // a save is already coming
     saveTimer = setTimeout(function () { saveTimer = null; save(); }, Math.max(600, lastSaveAt + AUTOSAVE_MS - Date.now()));
   }
@@ -3504,7 +3515,32 @@
 
   /* Asks the servers, not all at once: the next one joins in if the first is slow (hedged request).
    * The first good answer wins and the others are cancelled. An answer that says the query timed out is treated as a failure. */
-  function fetchOverpass(query, timeoutMs, note, area) {
+  var areaW = null, areaBad = false, areaWait = {}, areaId = 0;
+  /* v181: gives an answer of a map server to areaworker.js; resolves to { bad } or { remark, elements }, the elements being one packed list of points */
+  function readAway(buf, conv) {
+    return new Promise(function (resolve) {
+      function here() {   // no worker: read it on the page, as before
+        var txt = new TextDecoder().decode(buf);
+        try { resolve(JSON.parse(txt)); } catch (e) { resolve({ bad: txt.slice(0, 4000) }); }
+      }
+      if (!areaW && !areaBad) {
+        try {
+          areaW = new Worker('js/areaworker.js');
+          areaW.onmessage = function (e) { var w = areaWait[e.data.id]; delete areaWait[e.data.id]; if (w) w(e.data); };
+          areaW.onerror = function () { areaBad = true; areaW = null; var all = areaWait; areaWait = {}; Object.keys(all).forEach(function (k) { all[k]({ fail: true }); }); };
+        } catch (e) { areaBad = true; }
+      }
+      if (!areaW) { here(); return; }
+      var id = ++areaId;
+      areaWait[id] = function (d) {
+        if (d.fail) here();
+        else if (d.bad !== undefined) resolve({ bad: d.bad });
+        else resolve({ remark: d.remark, elements: d.n < 0 ? undefined : d.n ? [{ packed: d.pts }] : [] });
+      };
+      areaW.postMessage({ id: id, buf: buf, cx: conv.cx, cy: conv.cy, size: 256 * Math.pow(2, Z), mpp: conv.mpp });
+    });
+  }
+  function fetchOverpass(query, timeoutMs, note, area, conv) {   // conv: only the homes and jobs are wanted, as points (readAway)
     timeoutMs = timeoutMs || 60000;
     var SRV = serversFor(area);
     note = note || function () {};
@@ -3548,14 +3584,13 @@
         }).then(function (r) {
           if (!r.ok) throw new Error(r.status === 429 ? 'server busy' : r.status === 504 || r.status === 408 ? 'too heavy for the server (gateway time-out ' + r.status + ')' : 'server error ' + r.status);
           // v78: some servers answer with an XML or HTML page instead of JSON (busy, rate limit, time-out). Read it and say what it means.
-          return r.text().then(function (txt) {
-            try { return JSON.parse(txt); } catch (e) {
-              var t = txt.slice(0, 4000);
-              if (/rate_limited|too many requests|slot|dispatcher|please check \/api\/status/i.test(t)) throw new Error('server busy');
-              if (/timed out|timeout|out of memory|runtime error/i.test(t)) throw new Error('too heavy for the server');
-              throw new Error('server sent an error page instead of map data');
-            }
-          });
+          function badPage(t) {
+            if (/rate_limited|too many requests|slot|dispatcher|please check \/api\/status/i.test(t)) throw new Error('server busy');
+            if (/timed out|timeout|out of memory|runtime error/i.test(t)) throw new Error('too heavy for the server');
+            throw new Error('server sent an error page instead of map data');
+          }
+          if (conv) return r.arrayBuffer().then(function (buf) { return finished ? null : readAway(buf, conv); }).then(function (j) { if (j && j.bad !== undefined) badPage(j.bad); return j; });
+          return r.text().then(function (txt) { try { return JSON.parse(txt); } catch (e) { return badPage(txt.slice(0, 4000)); } });
         }).then(function (json) {
           if (json && json.remark && /error|timed out|out of memory/i.test(json.remark)) throw new Error('too heavy for the server');
           if (finished) return;
@@ -3594,7 +3629,7 @@
   }
   function fetchBox(b, depth, startSplit, tr) {
     tr = tr || {};
-    var id = boxId(b);
+    var id = boxId(b) + (tr.conv ? '|' + tr.conv.cx + ',' + tr.conv.cy : '');   // v181: points belong to this game's centre
     if (skipping) return Promise.reject(new Error('skipped'));
     if (pieceCache.has(id)) return Promise.resolve(pieceCache.get(id));
     startSplit = startSplit || !!denseBoxes[id];
@@ -3604,6 +3639,7 @@
         chain = chain.then(function () {
           if (depth === 0 && tr.doneParts && tr.doneParts[qi]) { out.push([]); tr.done = qi + 1; return null; }   // this quarter was saved by an earlier try
           if (tr.stack) { tr.stack.length = depth; tr.stack[depth] = qi + 1; }
+          if (depth === 0 && tr.conv) tr.conv = { cx: tr.conv.cx, cy: tr.conv.cy, mpp: mppAt((q.s + q.n) / 2) };
           return fetchBox(q, depth + 1, false, tr).then(function (els) {
             if (depth === 0 && tr.onPiece) { tr.onPiece(qi, els, q); out.push([]); } else out.push(els);   // v56: a finished quarter is saved at once
             if (tr.stack && depth === 0) tr.done = qi + 1;
@@ -3614,7 +3650,7 @@
     }
     // every chunk is requested as four smaller squares (about 3.6 km), and a square that still fails is cut into four again, down to about 1 km (three levels)
     var run = (depth === 0 || startSplit) && depth < 3 ? pieces() :
-      waitCool().then(function () { tr.reqAt = Date.now(); tr.host = ''; return fetchOverpass(TGOsm.buildQuery(b, REQ_SERVER_S), REQ_CLIENT_MS, function (kind, txt) { if (kind === 'ask') { tr.host = txt; tr.tries = (tr.tries || 0) + 1; } else { tr.err = txt; tr.errAt = Date.now(); var ci = txt.indexOf(': '); if (ci > 0) { (tr.srv || (tr.srv = {}))[txt.slice(0, ci)] = txt.slice(ci + 2); } } }, b); }).then(function (json) { noteServerResult(true); return json.elements || []; })
+      waitCool().then(function () { tr.reqAt = Date.now(); tr.host = ''; return fetchOverpass(TGOsm.buildQuery(b, REQ_SERVER_S), REQ_CLIENT_MS, function (kind, txt) { if (kind === 'ask') { tr.host = txt; tr.tries = (tr.tries || 0) + 1; } else { tr.err = txt; tr.errAt = Date.now(); var ci = txt.indexOf(': '); if (ci > 0) { (tr.srv || (tr.srv = {}))[txt.slice(0, ci)] = txt.slice(ci + 2); } } }, b, tr.conv); }).then(function (json) { noteServerResult(true); return json.elements || []; })
         .catch(function (e) {
           if (e && e.message === 'skipped') throw e;
           var why = e && e.message || '';
@@ -3627,7 +3663,7 @@
   function fetchChunkElements(key, hooks) {
     var old = lastJob[key] || {};
     var tr = jobs[key] = { t0: Date.now(), stack: [], done: 0, tries: 0, host: '', err: old.err || '', errAt: old.errAt || 0, reqAt: 0, srv: old.srv };   // v80: keep what each server said last time
-    if (hooks) { tr.doneParts = hooks.doneParts; tr.onPiece = hooks.onPiece; }
+    if (hooks) { tr.doneParts = hooks.doneParts; tr.onPiece = hooks.onPiece; if (centerPx) tr.conv = { cx: centerPx.x, cy: centerPx.y, mpp: 0 }; }
     return fetchBox(TGOsm.chunkBox(key), 0, false, tr).then(function (r) { delete jobs[key]; delete lastJob[key]; return r; }, function (e) { lastJob[key] = { err: tr.err, errAt: tr.errAt, srv: tr.srv }; delete jobs[key]; throw e; });
   }
   function jobText(k) {
@@ -3756,8 +3792,8 @@
       if (bulk.first && !pri) bulk.first = null;                       // that stop is fully loaded
       if (pri) { keys = pri.keys.filter(fresh); if (keys.length) c = pri.ll; }
       if (!keys.length) keys = ni.missing.filter(fresh);
-      if (!keys.length && ni.missing.length && ni.missing.every(function (k) { return skippedKeys[k]; })) { bulk.on = false; toast('Queue finished. Some areas were skipped.', 3500); if (ui.sheet === 'save') renderSheet(); }
-      if (!ni.missing.length) { bulk.on = false; toast('All the data around your stops is loaded', 3500); if (ui.sheet === 'save') renderSheet(); }
+      if (!keys.length && ni.missing.length && ni.missing.every(function (k) { return skippedKeys[k]; })) { bulkOver(); toast('Queue finished. Some areas were skipped.', 3500); if (ui.sheet === 'save') renderSheet(); }
+      if (!ni.missing.length) { bulkOver(); toast('All the data around your stops is loaded', 3500); if (ui.sheet === 'save') renderSheet(); }
     }
     var room = bulk.speed - nBusy();
     if (!keys.length || room <= 0) return;
@@ -3777,7 +3813,7 @@
     var k0 = keys[0], addedAny = 0;
     if (!st.parts) st.parts = {};
     var doneParts = {}; for (var qi0 = 0; qi0 < 4; qi0++) if (st.parts[k0 + '#' + qi0]) doneParts[qi0] = true;
-    function finishStats() { if (addedAny && st === state) { addedAny = 0; areaStats(); scheduleSave(); } }
+    function finishStats() { if (addedAny && st === state) { addedAny = 0; areaStats(); scheduleSave(true); } }
     return fetchChunkElements(k0, {
       doneParts: doneParts,
       onPiece: function (qi, els, box) {
@@ -3786,7 +3822,7 @@
         var blocks = TGOsm.buildChunkBlocks(els, projFn, mppAt((box.s + box.n) / 2), bnd, { popScale: st.popScale, jobScale: st.jobScale });
         blocks.forEach(function (b) { st.blocks.push(b); });
         st.parts[k0 + '#' + qi] = 1; addedAny += blocks.length + 1;
-        scheduleSave();
+        scheduleSave(true);
       }
     }).then(function () {
       if (st !== state) return;
