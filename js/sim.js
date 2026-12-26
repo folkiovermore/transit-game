@@ -321,6 +321,7 @@
 
   /* ---------- the daily network calculation ---------- */
   var MIN_OD_TRIPS = 0.01, LONG_CUT = 10, netCache = null, ratioStamp = 0, FULL_EVERY = 5;   // v153: a full calculation at least every 5 days
+  var OD_K = 4194304;   // v183: a pair of stops is kept as one number, from * OD_K + to; it was a text, built and taken apart again for every pair
   function netSig(state, fx, lines, sMap) {   // everything the trips and routes depend on, but not vehicles or vehicle types
     var parts = [state.blocks.length, state.wsz, JSON.stringify(fx.spots || []), Object.keys(fx.closed || {}).sort().join(','), Object.keys(fx.strike || {}).sort().join(',')];
     var seen = {};
@@ -482,7 +483,7 @@
         acc[sdI] += nearW[n];
       }
       for (var u = 0; u < nt; u++) {
-        var sI = touched[u], key = so + '|' + stIds[sI];
+        var sI = touched[u], key = so * OD_K + +stIds[sI];
         od.set(key, (od.get(key) || 0) + acc[sI] * scale);
         acc[sI] = 0;
       }
@@ -493,7 +494,7 @@
       var popAt = new Map(), attrAt = new Map(), cells = new Map(), cellPx = BAL.longCellM / state.mpp;
       state.blocks.forEach(function (b, i) {
         var a = b.jobs + 0.3 * b.pop;
-        var key = Math.floor(b.x / cellPx) + ',' + Math.floor(b.y / cellPx), c = cells.get(key);
+        var key = Math.floor(b.x / cellPx) * 67108864 + Math.floor(b.y / cellPx), c = cells.get(key);
         if (!c) { c = { x: 0, y: 0, w: 0 }; cells.set(key, c); }
         c.x += b.x * a; c.y += b.y * a; c.w += a;
         var st = homeStAir[i];
@@ -519,7 +520,7 @@
           if (d < BAL.longMinM) return;
           var t = trips * attr * Math.exp(-d / BAL.longGravityM) / Z;
           if (t <= 0) return;
-          var key = so + '|' + sd;
+          var key = so * OD_K + sd;
           od.set(key, (od.get(key) || 0) + t);
         });
       });
@@ -533,7 +534,7 @@
       var popAt = new Map(), attrAt = new Map(), cells = new Map(), cellPx = BAL.longCellM * 4 / state.mpp;
       state.blocks.forEach(function (b, i) {
         var a = b.jobs + 0.3 * b.pop;
-        var key = Math.floor(b.x / cellPx) + ',' + Math.floor(b.y / cellPx), c = cells.get(key);
+        var key = Math.floor(b.x / cellPx) * 67108864 + Math.floor(b.y / cellPx), c = cells.get(key);
         if (!c) { c = { x: 0, y: 0, w: 0 }; cells.set(key, c); }
         c.x += b.x * a; c.y += b.y * a; c.w += a;
         var st = homeStAir[i];
@@ -563,7 +564,7 @@
           if (d < BAL.airMinM) return;
           var t = trips * attr * Math.exp(-d / BAL.airGravityM) / Z;
           if (t <= 0) return;
-          var key = so + '|' + sd;
+          var key = so * OD_K + sd;
           od.set(key, (od.get(key) || 0) + t);
         });
       });
@@ -606,7 +607,7 @@
       // v123: pairs with under 0.01 trips a day are left out: on the day-1551 save they were 3 in 4 of the 615,000 pairs (long-distance
       // and air demand join every station to every other) but 0.009% of the trips, and routing them was most of the calculation
       if (trips < MIN_OD_TRIPS) return;
-      var parts = key.split('|'), so = +parts[0], sd = +parts[1];
+      var sd = key % OD_K, so = (key - sd) / OD_K;
       var res = dijkstra(so);
       var bestNode = -1, bd = Infinity;
       (atStation.get(sd) || []).forEach(function (i) { if (res.dist[i] < bd) { bd = res.dist[i]; bestNode = i; } });
@@ -623,9 +624,9 @@
       if (!edges.length) return;
       routes.push({ so: so, sd: sd, trips: trips, edges: edges });
       edges.forEach(function (e) {
-        var k = e.lid + ':' + e.i;
-        if (!flows.has(k)) flows.set(k, [0, 0]);
-        flows.get(k)[e.dir] += trips;
+        var F = e.fl;   // v183: looked up by its text name only once per stretch
+        if (!F) { var k = e.lid + ':' + e.i; F = flows.get(k); if (!F) flows.set(k, F = [0, 0]); e.fl = F; }
+        F[e.dir] += trips;
       });
     });
 
@@ -754,7 +755,7 @@
   function grow(state, srv) { var g = growSteps(state, srv); g.step(0, g.n); g.end(); }
   /* v166: the same growth in steps, so the page can spread it over several frames: step(from, to) for all of 0..n, then end(). */
   function growSteps(state, srv) {   // v127: srv = which blocks have a stop in reach, from the last calculation (blocks added since are checked here)
-    var r = rng(state);
+    rng(state)(); var r = rng({ seed: state.seed }), sum = 0;   // v183: a row of random numbers of its own, so the page and the worker let their copies grow exactly alike
     var reach = reachList(state);
     // Saves from before the growth ceiling (v50): every block stops growing where it is (cap 0 and jcap 0). Blocks from then on get a ceiling.
     if (!state.gv) { state.blocks.forEach(function (b) { if (b.cap === undefined) { b.cap = 0; b.jcap = 0; } }); state.gv = 2; state.legacy = 1; }
@@ -774,7 +775,7 @@
       b.jobs *= 1 + g * 0.8 * room(b.jobs, b.jcap * bonus);
     }
     var list = state.blocks;
-    return { n: list.length, step: function (i, to) { for (; i < to; i++) one(list[i], i); }, end: spawn };
+    return { n: list.length, step: function (i, to) { for (; i < to; i++) { one(list[i], i); sum += list[i].pop + list[i].jobs; } }, end: spawn, sum: function () { return sum; } };
     function spawn() {
     if (state.blocks.length && state.blocks.length < BAL.maxBlocks) {
       var spawns = 1 + (r() < 0.4 ? 1 : 0);

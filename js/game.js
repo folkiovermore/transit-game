@@ -152,8 +152,9 @@
     G.n = all.length; G.last = all[G.n - 1];
     return G;
   }
+  function heatDay() { return Math.floor(state.day / 5); }   // v183: the glow follows the slow growth every 5 days; it was painted again after every day, for a change nobody can see
   function heatFresh(t, i, j) {   // is this square of glow still right? Blocks added somewhere else don't change it
-    if (!t || t.day !== state.day) return false;
+    if (!t || t.day !== heatDay()) return false;
     if (t.n === state.blocks.length) return true;
     var G = blockIndex(), N = G.news, side = HT / (V.s * heat.q), pad = 90 / V.s, k = 0;
     if (t.n > G.n || !N.length || t.n < (G.news.length === 30 ? N[0].n : 0) || t.all !== G.all) return false;
@@ -176,14 +177,14 @@
     var I = blockIndex(), gx0 = Math.floor((x0 - pad) / BG_CELL), gx1 = Math.floor((x0 + side + pad) / BG_CELL), gy0 = Math.floor((y0 - pad) / BG_CELL), gy1 = Math.floor((y0 + side + pad) / BG_CELL);
     var home = heatSprite('home'), job = heatSprite('job'), px = 0;
     function cell(a) {
-      if (a.day !== state.day) { a.day = state.day; a.mx = 0; for (var q = 0; q < a.length; q++) a.mx = Math.max(a.mx, a[q].pop, a[q].jobs); }
+      if (a.day !== heatDay()) { a.day = heatDay(); a.mx = 0; for (var q = 0; q < a.length; q++) a.mx = Math.max(a.mx, a[q].pop, a[q].jobs); }
       if (Math.sqrt(a.mx) * 2.3 * V.s > 1) px += drawHeat(hc, a, -x0 * k, -y0 * k, k, heat.q, home, job);   // else even its biggest block is too small to show
     }
     if ((gx1 - gx0 + 1) * (gy1 - gy0 + 1) > I.g.size) I.g.forEach(function (a, key) {   // zoomed far out: walk the cells there are
       var z = key.indexOf(','), gx = +key.slice(0, z), gy = +key.slice(z + 1); if (gx >= gx0 && gx <= gx1 && gy >= gy0 && gy <= gy1) cell(a);
     });
     else for (var gx = gx0; gx <= gx1; gx++) for (var gy = gy0; gy <= gy1; gy++) { var a = I.g.get(gx + ',' + gy); if (a) cell(a); }
-    t.day = state.day; t.n = state.blocks.length; t.all = state.blocks; t.any = px > 0;
+    t.day = heatDay(); t.n = state.blocks.length; t.all = state.blocks; t.any = px > 0;
     if (off) { heatFree(t); if (t.any) t.c = c.transferToImageBitmap(); } else t.c = c;
     return px;
   }
@@ -1489,7 +1490,7 @@
   // The heavy calculation (computeNetwork) runs in js/worker.js so the map never freezes. The screen keeps the last numbers
   // until the new ones arrive (well under a second on a PC). If workers are not available (the test build in Claude, an old
   // browser) or the worker fails or takes over 25 s, it falls back to calculating here as before.
-  var calc = { w: null, ok: false, busy: false, again: false, stale: false, seq: 0, cbs: [], forState: null, timer: 0, lastMs: 0 };
+  var calc = { w: null, ok: false, busy: false, again: false, stale: false, growing: 0, sync: null, sum: null, seq: 0, cbs: [], forState: null, timer: 0, lastMs: 0 };
   function initCalc() {
     if (calc.w || typeof Worker === 'undefined' || location.protocol === 'file:') return;
     try {
@@ -1532,45 +1533,83 @@
     if (now) { finish(); return; }
     sliced(function () { for (var to = Math.min(n, i + SLICE_N); i < to; i++) put(a, i * w, list[i], i); return i >= n; }, finish);
   }
-  function putCalc(a, o, b) { a[o] = b.x; a[o + 1] = b.y; a[o + 2] = b.pop; a[o + 3] = b.jobs; }
+  function putCalc(a, o, b) { a[o] = b.x; a[o + 1] = b.y; a[o + 2] = b.pop; a[o + 3] = b.jobs; a[o + 4] = b.cap === undefined ? NaN : b.cap; a[o + 5] = b.jcap === undefined ? NaN : b.jcap; }
+  /* v183: the worker keeps its own copy of the homes and jobs and lets it grow at the end of the day just like the page does, so the numbers no longer wait
+     until about a million blocks have grown here, are copied and sent. calc.sync says what it has: of which game and list, how many (n), and after
+     which calculation (seq). Blocks that were only added are sent along. Anything that changes blocks in another way must call blocksChanged(): then
+     everything is sent once more, as it is when the two sums differ after growing. */
+  function blocksChanged() { if (calc.sync) calc.sync.dirty = true; }
   function sendCalc(growFirst) {
-    var st = state, seq = ++calc.seq;
+    var st = state, seq = ++calc.seq, Y = calc.sync;
     calc.stale = false;   // v182: these include every change and every area loaded so far
     calc.busy = true; calc.forState = st;
     clearTimeout(calc.timer);
     function gone() {   // another game was opened meanwhile, or the worker failed
       if (seq !== calc.seq || !calc.ok) return true;
       if (st === state) return false;
-      calc.busy = false; calc.cbs = []; if (calc.again && state) { calc.again = false; sendCalc(); }
+      calc.busy = false; calc.cbs = []; if (calc.again && state && !calc.growing) { calc.again = false; sendCalc(); }
       return true;
     }
-    function pack() { if (!gone()) packBlocks(st, 4, putCalc, false, function (a) { if (!gone()) postCalc(st, seq, a); }); }
+    var same = Y && !Y.dirty && Y.st === st && Y.list === st.blocks && st.blocks.length >= Y.n;
+    if (same && growFirst) same = st.gv && !(st.rb && !st.rbg) && st.blocks.length >= BAL.maxBlocks && st.stats && st.stats._seq === Y.seq;
+    if (same) {
+      var add = new Float64Array((st.blocks.length - Y.n) * 6);
+      for (var k = Y.n; k < st.blocks.length; k++) putCalc(add, (k - Y.n) * 6, st.blocks[k]);
+      Y.n = st.blocks.length; Y.seq = seq;
+      postCalc(st, seq, { add: add, grow: !!growFirst }, add);
+      if (growFirst && calc.ok) growHere(st, seq);
+      return;
+    }
+    function pack() {
+      if (gone()) return;
+      var N = { st: st, list: st.blocks, n: 0, seq: seq, dirty: false }; calc.sync = N;
+      packBlocks(st, 6, putCalc, false, function (a) { if (gone()) { if (calc.sync === N) calc.sync = null; return; } N.list = st.blocks; N.n = a.length / 6; postCalc(st, seq, { all: a }, a); });
+    }
     if (!growFirst) { pack(); return; }
-    var g = S.growSteps(st, st.stats && st.stats._served), i = 0;   // the homes and jobs of the new day
-    sliced(function () { if (st !== state) return true; var to = Math.min(g.n, i + SLICE_N); g.step(i, to); i = to; return i >= g.n; }, function () { if (st === state) g.end(); pack(); });
+    growBlocks(st, pack);
   }
-  function postCalc(st, seq, a) {
+  function growBlocks(st, done) {   // the homes and jobs of the new day, in slices
+    var g = S.growSteps(st, st.stats && st.stats._served), i = 0;
+    sliced(function () { if (st !== state) return true; var to = Math.min(g.n, i + SLICE_N); g.step(i, to); i = to; return i >= g.n; }, function () { if (st === state) g.end(); done(g.sum()); });
+  }
+  function growHere(st, seq) {   // while the worker already works on the numbers; until it is done no other calculation starts and the day does not end
+    calc.growing = seq; calc.sum = null;
+    growBlocks(st, function (sum) {
+      if (calc.growing !== seq) return;
+      calc.growing = 0; sumCheck(seq, sum);
+      if (calc.again && !calc.busy && state) { calc.again = false; requestStats(); }
+    });
+  }
+  function sumCheck(seq, sum) {   // called with the page's sum and with the worker's
+    if (!calc.sum || calc.sum.seq !== seq) { calc.sum = { seq: seq, v: sum }; return; }
+    if (calc.sum.v !== sum) blocksChanged();
+    calc.sum = null;
+  }
+  function postCalc(st, seq, msg, a) {
     var slim = {};
     Object.keys(st).forEach(function (k) { if (!CALC_SKIP[k]) slim[k] = st[k]; });
+    msg.seq = seq; msg.state = slim;
     calc.timer = setTimeout(function () { if (calc.busy) calcFallback(); }, 25000);
-    try { calc.w.postMessage({ seq: seq, state: slim, blocks: a }, [a.buffer]); }
+    try { calc.w.postMessage(msg, [a.buffer]); }
     catch (e) { calcFallback(); }
   }
   function calcFallback() {   // the worker is not usable: from now on calculate here
     clearTimeout(calc.timer);
     try { if (calc.w) calc.w.terminate(); } catch (e) { /* ignore */ }
-    calc.w = null; calc.ok = false; calc.busy = false; calc.again = false;
+    calc.w = null; calc.ok = false; calc.busy = false; calc.again = false; calc.sync = null;
     if (state) { state.stats = S.computeNetwork(state); calcDone(); }
   }
   function onCalc(ev) {
     var d = ev.data;
     if (d.seq !== calc.seq) return;
     clearTimeout(calc.timer); calc.busy = false;
-    if (calc.forState !== state) { calc.cbs = []; if (calc.again && state) { calc.again = false; sendCalc(); } return; }
+    if (d.sum !== undefined) sumCheck(d.seq, d.sum);
+    if (calc.forState !== state) { calc.cbs = []; if (calc.again && state && !calc.growing) { calc.again = false; sendCalc(); } return; }
     if (d.error) { calcFallback(); return; }
     calc.lastMs = d.ms;
-    if (calc.again) { calc.again = false; sendCalc(); return; }   // something changed while it was working: do it again with the latest network
+    if (calc.again && !calc.growing) { calc.again = false; sendCalc(); return; }   // something changed while it was working: do it again with the latest network
     state.stats = d.stats;
+    try { Object.defineProperty(state.stats, '_seq', { value: d.seq, enumerable: false, configurable: true }); } catch (e) { /* ignore */ }
     if (d.served) { try { Object.defineProperty(state.stats, '_served', { value: d.served, enumerable: false, configurable: true }); } catch (e) { /* ignore */ } }   // v127: for tomorrow's growth
     calcDone();
   }
@@ -1586,7 +1625,7 @@
     if (then) calc.cbs.push(then);
     if (!state) return;
     if (!calc.ok) { calc.stale = false; state.stats = S.computeNetwork(state); calcDone(); return; }
-    if (calc.busy) { calc.again = true; return; }   // (a day only ends when it is not busy, so growFirst never gets lost here)
+    if (calc.busy || calc.growing) { calc.again = true; return; }   // (a day only ends when it is not busy, so growFirst never gets lost here)
     sendCalc(growFirst);
   }
 
@@ -2333,7 +2372,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
       if (plan.fp[k] !== undefined) { b.pop *= plan.fp[k]; b.jobs *= plan.fj[k]; }
       if (b.cap === undefined || (b.cap === 0 && b.jcap === 0)) { b.cap = b.pop * BAL.growthCap; b.jcap = b.jobs * BAL.growthCap; }   // blocks start growing again, up to 4x their new size
     });
-    state.rb = 1; state.rbg = 1;
+    state.rb = 1; state.rbg = 1; blocksChanged();
     if (!state.gv) { state.gv = 2; state.legacy = 1; }   // done before any day has passed since the update: do not freeze everything on the next day
     afterChange(); renderSheet();
     save();   // v158: homes are only in the full save
@@ -2628,6 +2667,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
     if (!cand.length) return;
     var res = S.popFloor(st, cand, function (x, y) { var ll = map.unproject(L.point(centerPx.x + x, centerPx.y + y), Z); return !!loadedKeys[TGOsm.chunkAt(ll.lat, ll.lng)]; });
     if (!res.added) return;
+    blocksChanged();
     scheduleSave(!!area); if (area) areaStats(); else requestStats();
     if (opening || res.added > 20000) {
       var top = res.towns.slice().sort(function (a, b) { return b.add - a.add; }).slice(0, 3).map(function (t) { return t.n + ' +' + num(Math.round(t.add)); });
@@ -2887,7 +2927,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
   }
   function fixCrowding(only) {
     if (calc.stale) requestStats();   // these must be the latest numbers
-    if (calc.busy) {   // the numbers do not count the latest change yet: buying on them could buy twice
+    if (calc.busy || calc.again) {   // the numbers do not count the latest change yet: buying on them could buy twice
       toast('Working out the latest numbers first…', 2500);
       var st0 = state; calc.cbs.push(function () { if (state === st0) fixCrowding(only); }); return;
     }
@@ -3941,7 +3981,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
     var dtRaw = now - lastT, dt = Math.min(0.1, dtRaw / 1000); lastT = now;
     if (state && !state.over && ui.speed > 0 && $('start').className.indexOf('hidden') >= 0) {
       ui.dayProg += dt * ui.speed / DAY_SEC;
-      if (ui.dayProg >= 1) { if (calc.busy) ui.dayProg = 0.999; else { ui.dayProg = 0; dayEnd(); } }   // wait for the background calculation before the day closes
+      if (ui.dayProg >= 1) { if (calc.busy || calc.growing) ui.dayProg = 0.999; else { ui.dayProg = 0; dayEnd(); } }   // wait for the background calculation before the day closes
       $('dayBar').style.width = Math.round(ui.dayProg * 100) + '%';
       saveAcc += dt; if (saveAcc > 20) { saveAcc = 0; quickSave(); }   // v158: only the quick save; this made a full save every 20 s, so the 3 minutes of v128 never applied
     }
