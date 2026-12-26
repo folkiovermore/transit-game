@@ -111,7 +111,8 @@ p.muted { margin: 0; line-height: 1.45; }
   .toast { bottom: calc(var(--safe-b) + 110px); }
 }
 @media (max-width: 440px) { .dock { gap: 6px; } .dockbtn { width: 62px; } }
-body.dimtiles .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.62) contrast(0.95) saturate(0.45); }
+body.dimtiles .leaflet-tile-pane { filter: var(--dim); }
+.leaflet-container img.leaflet-tile { mix-blend-mode: normal; }   /* v177: Leaflet's blending of tile edges left light lines on the darkened map and cost the graphics chip */
 /* v130: undo, redo and the loading note sit in a row under the top bar, not over the map's bottom buttons */
 .subhud { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; pointer-events: none; }
 .subhud > * { pointer-events: auto; }

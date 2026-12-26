@@ -21,7 +21,7 @@
   var state = null, centerPx = null;
   var gfx = new Map();
   var V = { cx: 0, cy: 0, s: 1, w: 0, h: 0 };
-  var ui = { tool: 'move', editing: null, selLine: null, selStation: null, sheet: 'none', speed: 1, dayProg: 0, showDemand: true, view: { waiting: true, names: true, vehicles: true, markers: true, chunks: true, landmarks: true, snap: true, hide: {} }, hover: null, pendingStation: null, lastS: 0, hint: false };
+  var ui = { tool: 'move', editing: null, selLine: null, selStation: null, sheet: 'none', speed: 1, dayProg: 0, showDemand: true, view: { waiting: true, names: true, vehicles: true, markers: true, chunks: true, landmarks: true, snap: true, bright: 1, hide: {} }, hover: null, pendingStation: null, lastS: 0, hint: false };
   var saveTimer = null;
   var tileErrors = 0, tilesLoaded = false;
   function noTiles() { return tileErrors >= 4 && !tilesLoaded; }
@@ -2351,7 +2351,8 @@
       toggleRow('landmarks', 'Landmarks', 'Stadiums, sights, museums, universities, hospitals', v.landmarks) +
       '</div><div class="muted small"><b>Drawing</b></div><div class="togglelist">' +
       toggleRow('smooth', 'Smooth (lower resolution)', (window.devicePixelRatio || 1) > 1 ? 'Your screen is sharp (Retina): the map is drawn at ' + (window.devicePixelRatio || 1) + 'x. On, it is drawn at 1x: a little softer, much less work, smoother on laptops' : 'Your screen is already drawn at 1x, so this changes nothing here', !!v.smooth) +
-      '</div><div class="muted small"><b>Building</b></div><div class="togglelist">' +
+      '</div>' + (getTileKey() ? '' : '<div class="muted small"><b>Street map brightness</b></div><div class="segrow">' + ['Dark', 'Bright', 'Extra bright'].map(function (n, i) { return '<button type="button" class="seg' + (v.bright === i ? ' on' : '') + '" data-act="mapbright" data-id="' + i + '">' + n + '</button>'; }).join('') + '</div>') +
+      '<div class="muted small"><b>Building</b></div><div class="togglelist">' +
       toggleRow('snap', 'Use real stops', 'A new stop moves onto the nearest real station or stop and takes its name', v.snap) +
       '</div>' + (state.source === 'osm' ? (realAll ? '<div class="muted small">Real stops for all stops: ' + realAll.done + ' of ' + realAll.total + ' areas done, ' + realAll.named + ' renamed, ' + realAll.moved + ' moved…</div>'
         : '<button type="button" class="btn" data-act="realall">Use real stops for all my stops</button><div class="muted small">Renames your stops after the real stop or station nearby and moves them onto it where the spacing allows. Names you typed yourself are kept.</div>') : '');
@@ -2812,13 +2813,14 @@
       var o = JSON.parse(window.localStorage.getItem(VIEW_KEY) || 'null');
       if (!o) return;
       ['waiting', 'names', 'vehicles', 'markers', 'chunks', 'landmarks', 'snap'].forEach(function (k) { if (o[k] === false) ui.view[k] = false; });
+      if (o.bright === 0 || o.bright === 2) ui.view.bright = o.bright;   // v177: how bright the street map is
       if (o.smooth === true) ui.view.smooth = true;   // v155
       if (o.hide && typeof o.hide === 'object') ui.view.hide = o.hide;
       if (o.demand === false) ui.showDemand = false;
     } catch (e) { /* ignore */ }
   }
   function saveView() {
-    try { window.localStorage.setItem(VIEW_KEY, JSON.stringify({ waiting: ui.view.waiting, names: ui.view.names, vehicles: ui.view.vehicles, markers: ui.view.markers, chunks: ui.view.chunks, landmarks: ui.view.landmarks, snap: ui.view.snap, hide: ui.view.hide, demand: ui.showDemand, smooth: !!ui.view.smooth })); } catch (e) { /* ignore */ }
+    try { window.localStorage.setItem(VIEW_KEY, JSON.stringify({ waiting: ui.view.waiting, names: ui.view.names, vehicles: ui.view.vehicles, markers: ui.view.markers, chunks: ui.view.chunks, landmarks: ui.view.landmarks, snap: ui.view.snap, hide: ui.view.hide, demand: ui.showDemand, smooth: !!ui.view.smooth, bright: ui.view.bright })); } catch (e) { /* ignore */ }
   }
   function lineShown(L) { return !ui.view.hide[L.mode]; }
   /* A station is hidden only when every line through it is hidden. Stations with no line stay visible. */
@@ -3101,6 +3103,7 @@
       case 'skiparea': skipLoading(); break;
       case 'unskip': skippedKeys = {}; chunkFailed = {}; setTimeout(ensureView, 50); renderSheet(); break;
       case 'loadfirst': bulk.first = bulk.first === id ? null : id; bulk.on = true; chunkFailed = {}; setTimeout(ensureView, 50); renderSheet(); break;
+      case 'mapbright': ui.view.bright = id; saveView(); setTiles(); renderSheet(); break;
       case 'rebalance': rebalanceNow(); break;
       case 'corefirst': bulk.core = !bulk.core; if (bulk.core) { bulk.on = true; chunkFailed = {}; setTimeout(ensureView, 50); } renderSheet(); break;
       case 'bulkload': bulk.on = !bulk.on; if (!bulk.on) bulk.core = false; if (bulk.on) { chunkFailed = {}; setTimeout(ensureView, 50); } renderSheet(); break;
@@ -3936,7 +3939,9 @@
   function getTileKey() { try { return (localStorage.getItem(TILE_KEY) || '').trim(); } catch (e) { return ''; } }
   /* v177: the bright OpenStreetMap tiles are darkened once, when each arrives. As a CSS filter on the whole map (five effects over the full screen) the
      graphics chip had to do it all again for every frame, which made phones without a CARTO key crawl. Browsers without canvas filters keep the CSS one. */
-  var DIM = 'invert(1) hue-rotate(180deg) brightness(0.62) contrast(0.95) saturate(0.45)', dimWorker = null, dimJobs = {}, dimN = 0;
+  var DIMS = ['invert(1) hue-rotate(180deg) brightness(0.62) contrast(0.95) saturate(0.45)', 'invert(1) hue-rotate(180deg) brightness(1.25) contrast(0.65) saturate(0.6)', 'invert(1) hue-rotate(180deg) brightness(1.55) contrast(0.55) saturate(0.7)'];   // dark (as before), bright, extra bright
+  function dimNow() { return DIMS[ui.view.bright] || DIMS[1]; }
+  var dimWorker = null, dimJobs = {}, dimN = 0;
   function canDim() {
     if (dimWorker) return true;
     if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined' || typeof OffscreenCanvasRenderingContext2D === 'undefined' || !('filter' in OffscreenCanvasRenderingContext2D.prototype)) return false;
@@ -3954,9 +3959,9 @@
         img.onerror = function (e) { if (made) URL.revokeObjectURL(made); done(e, img); };
         dimJobs[id] = function (blob) {
           if (blob) { made = URL.createObjectURL(blob); img.src = made; }
-          else { img.style.filter = DIM; img.src = from; }   // the helper could not: this tile the old way
+          else { img.style.filter = dimNow(); img.src = from; }   // the helper could not: this tile the old way
         };
-        dimWorker.postMessage({ id: id, url: from, filter: DIM });
+        dimWorker.postMessage({ id: id, url: from, filter: dimNow() });
         return img;
       }
     }), layer = new Dim(url, opt);
@@ -3966,7 +3971,7 @@
   function setTiles() {
     if (tileLayer) map.removeLayer(tileLayer);
     var key = getTileKey();
-    document.body.classList.toggle('dimtiles', !key && !canDim());
+    document.body.classList.toggle('dimtiles', !key && !canDim()); document.body.style.setProperty('--dim', dimNow());
     tileLayer = key
       ? L.tileLayer('https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}.png?key=' + encodeURIComponent(key), { maxZoom: 20, attribution: '© OpenStreetMap contributors © CARTO' })
       : (canDim() ? dimLayer : L.tileLayer)('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' });
