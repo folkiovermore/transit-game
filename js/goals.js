@@ -23,6 +23,19 @@
   function pick(state, arr) { return arr[Math.floor(rnd(state) * arr.length) % arr.length]; }
   function lineName(L) { return L.name || ('Line ' + (L.n || L.id)); }
   function working(state) { return state.lines.filter(function (L) { return L.stations.length >= 2; }); }
+  /* v178: points sorted into squares, so "is there one near here" looks at a few of them and not at the whole network. near(x, y, r, f): calls f for
+     every point within r px each way (and some just outside) until f says true. */
+  function gridOf(list, cell) {
+    var g = new Map();
+    list.forEach(function (p) { var cx = Math.floor(p.x / cell), col = g.get(cx); if (!col) g.set(cx, col = new Map()); var cy = Math.floor(p.y / cell), a = col.get(cy); if (a) a.push(p); else col.set(cy, [p]); });
+    return function near(x, y, r, f) {
+      for (var i = Math.floor((x - r) / cell), i1 = Math.floor((x + r) / cell); i <= i1; i++) {
+        var col = g.get(i); if (!col) continue;
+        for (var j = Math.floor((y - r) / cell), j1 = Math.floor((y + r) / cell); j <= j1; j++) { var a = col.get(j); if (a) for (var k = 0; k < a.length; k++) if (f(a[k])) return true; }
+      }
+      return false;
+    };
+  }
   function distM(state, a, b) { return Math.hypot(a.x - b.x, a.y - b.y) * S.mScale(state, (a.y + b.y) / 2); }
   function round5k(v) { return Math.max(5000, Math.round(v / 5000) * 5000); }
   function niceUp(v) {                               // next round number above v: 100, 250, 500, 1000, 2500 ... at any size
@@ -383,7 +396,7 @@
     var wt = state.stats && state.stats.waiting;
     if (wt) Object.keys(wt).forEach(function (k) { m.waiting += wt[k] || 0; });
     // v83: coverage scans every home and job block, so it is worked out once per new set of numbers (state.stats), not on every goal check
-    var cv = state.stats && state.stats.cov && state.stats.cov.n === state.blocks.length ? state.stats.cov   // v127: worked out with the day's numbers
+    var cv = state.stats && state.stats.cov ? state.stats.cov   // v178: also while areas are loading (a second behind; counting a million squares again froze phones)   // v127: worked out with the day's numbers
       : state.stats && state.stats._cov && state.stats._covN === state.blocks.length ? state.stats._cov : S.coverage(state);
     if (state.stats) { try { Object.defineProperty(state.stats, '_cov', { value: cv, enumerable: false, configurable: true, writable: true }); Object.defineProperty(state.stats, '_covN', { value: state.blocks.length, enumerable: false, configurable: true, writable: true }); } catch (e) { /* ignore */ } }
     m.reachPop = cv.popReached; m.reachJobs = cv.jobsReached; m.totalPop = cv.pop; m.totalJobs = cv.jobs;
@@ -603,21 +616,20 @@
     },
     spot: function (state, m, base) {
       if (!m.lines) return null;
-      var reach = S.reachList(state);
+      var reach = S.reachList(state), nearC = gridOf(reach, 300), nearF = gridOf(reach, 6000);
       var sMap = S.stationMap(state), best = [];
-      state.blocks.forEach(function (b) {
-        var w = b.pop + b.jobs;
-        if (w < 250) return;
-        var near = false, covered = false;
-        for (var i = 0; i < reach.length; i++) {
-          var d = Math.hypot(b.x - reach[i].x, b.y - reach[i].y) * S.mScale(state, b.y);
-          if (d < SPOT_M + 300) { covered = true; break; }   // v103: was 700 m; no busy area that a stop already reaches
-          if (d < 50000) near = true;   // v57: 50 km (was 12 km)
+      // v178: the busiest first, in bands, until there are the 12 that can be used, and only the stops around each (it was every stop for every square: over a minute on a big save)
+      function within(b, R) { return function (q) { return Math.hypot(b.x - q.x, b.y - q.y) < R; }; }
+      for (var hi = Infinity, lo = 16000; hi > 250 && best.length < 12; hi = lo, lo = Math.max(250, lo / 2)) {
+        var band = [];
+        state.blocks.forEach(function (b) { var w = b.pop + b.jobs; if (w >= lo && w < hi) band.push({ b: b, w: w }); });
+        band.sort(function (a, c) { return c.w - a.w; });
+        for (var i = 0; i < band.length && best.length < 12; i++) {
+          var b = band[i].b, ms = S.mScale(state, b.y), far = 50000 / ms, close = (SPOT_M + 300) / ms;   // v57: within 50 km of a stop
+          if (!nearC(b.x, b.y, close, within(b, close)) && nearF(b.x, b.y, far, within(b, far))) best.push(band[i]);   // v103: no busy area that a stop already reaches
         }
-        if (!covered && near) best.push({ b: b, w: w });
-      });
+      }
       if (!best.length) return null;
-      best.sort(function (a, c) { return c.w - a.w; });
       var top = best.slice(0, Math.min(12, best.length));
       var c = top[Math.floor(rnd(state) * top.length) % top.length];
       return { kind: 'contract', title: 'Serve the marked busy area', desc: 'Put a stop on a working line within 1 km of the marker. About ' + num(c.b.pop) + ' people live and ' + num(c.b.jobs) + ' jobs are right there.',
@@ -759,9 +771,10 @@
       var served = {}; lmServed(state).forEach(function (l) { served[l.id] = 1; });
       var sMap = S.stationMap(state), pts = [];
       working(state).forEach(function (L) { L.stations.forEach(function (id) { var q = sMap.get(id); if (q) pts.push(q); }); });
-      var c = lms.filter(function (l) { if (served[l.id]) return false; for (var i = 0; i < pts.length; i += Math.max(1, Math.floor(pts.length / 300))) if (distM(state, pts[i], l) < 50000) return true; return false; });
+      var step = Math.max(1, Math.floor(pts.length / 300)), nearF = gridOf(pts.filter(function (q, i) { return i % step === 0; }), 6000), c = [];
+      lms = lms.filter(function (l) { return !served[l.id]; }).sort(function (a, b) { return LM_W[b.kind] - LM_W[a.kind]; });
+      for (var i = 0; i < lms.length && c.length < 12; i++) { var lm = lms[i]; if (nearF(lm.x, lm.y, 52000 / S.mScale(state, lm.y), function (q) { return distM(state, q, lm) < 50000; })) c.push(lm); }   // v178: only the first 12 are ever used
       if (!c.length) return null;
-      c.sort(function (a, b) { return LM_W[b.kind] - LM_W[a.kind]; });
       var l = c[Math.floor(rnd(state) * Math.min(12, c.length)) % Math.min(12, c.length)];
       return { kind: 'build', title: 'Serve ' + l.name, desc: LM_ICON[l.kind] + ' Put a stop on a working line within 500 m of this ' + ({ stadium: 'stadium', themepark: 'theme park', zoo: 'zoo', mall: 'shopping centre', attraction: 'famous sight', museum: 'museum' })[l.kind] + '. Tap Show on map.', spot: { x: l.x, y: l.y }, target: 1, reward: round5k(base * 1.4) };
     },
@@ -1954,8 +1967,8 @@
       var ms = S.mScale(state, (y0 + y1) / 2), pad = 300000 / ms, R = ensureReq(state), cand = [];
       PLACES.forEach(function (P) {
         if (P.d || P.p < 100000 || P.x < x0 - pad || P.x > x1 + pad || P.y < y0 - pad || P.y > y1 + pad) return;
-        var d = Infinity; for (var i = 0; i < all.length; i++) { var q = all[i]; var dd = distM(state, P, q); if (dd < d) d = dd; if (d < 15000) return; }
-        if (d > 300000) return;
+        var bq = null, bb = Infinity; for (var i = 0; i < all.length; i++) { var q = all[i], ex = P.x - q.x, ey = P.y - q.y, dd = ex * ex + ey * ey; if (dd < bb) { bb = dd; bq = q; } }   // v178: the metres only for the nearest one
+        var d = distM(state, P, bq); if (d < 15000 || d > 300000) return;
         if (R.active.some(function (q) { return q.type === 'fresh' && sameName(q.dbName, P.n); })) return;
         cand.push({ P: P, d: d });
       });
@@ -2121,12 +2134,12 @@
   }
   NEW_REQ.ferry = function (state, C0, all, cities) {
     var F = state.ferries; if (!F || !F.length || !all.length) return null;
-    var R = ensureReq(state), cand = [];
+    var R = ensureReq(state), cand = [], nearS = gridOf(all, 4000);
     F.forEach(function (f) {
       if (f.km > 600 || R.active.some(function (q) { return q.ferryId === f.id; })) return;
       [[f.a, f.b], [f.b, f.a]].forEach(function (e) {
         var best = null, bd = Infinity;
-        all.forEach(function (s0) { if (Math.abs(s0.x - e[0].x) > 8000 || Math.abs(s0.y - e[0].y) > 8000) return; var d = distM(state, s0, e[0]); if (d < bd) { bd = d; best = s0; } });
+        nearS(e[0].x, e[0].y, 8000, function (s0) { if (Math.abs(s0.x - e[0].x) > 8000 || Math.abs(s0.y - e[0].y) > 8000) return; var d = distM(state, s0, e[0]); if (d < bd) { bd = d; best = s0; } });
         if (!best || bd > 30000) return;
         var k = cityKey(best); if (!k || !cities[k] || cities[k].stops.length < 2 || R.active.some(function (q) { return q.city === k; })) return;
         cand.push({ f: f, from: e[0], to: e[1], C: cities[k], d: bd });

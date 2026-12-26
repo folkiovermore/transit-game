@@ -2504,7 +2504,7 @@
 
   function sheetStats() {
     var st = state.stats || { riders: 0, revenue: 0, cost: 0, profit: 0, waiting: {}, lines: {} };
-    var cov = st.cov && st.cov.n === state.blocks.length ? st.cov : S.coverage(state), vehicles = 0, km = 0, working = 0, sm0 = S.stationMap(state);   // v127: from the last calculation
+    var cov = st.cov ? st.cov : S.coverage(state), vehicles = 0, km = 0, working = 0, sm0 = S.stationMap(state);   // v127: from the last calculation
     state.lines.forEach(function (L) { vehicles += L.vehicles; km += S.lineLenM(state, L, sm0) / 1000; if (L.stations.length >= 2) working++; });
     var h = head('Network stats', 'Day ' + state.day);
     h += '<div class="stats">' +
