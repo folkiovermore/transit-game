@@ -421,7 +421,8 @@
       ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#FFCB0D';
       ctx.fillText('Goal', p.x, p.y - r * pulse - 6);
     });
-    var onLineIds = {}; if (state.req && state.req.active && state.req.active.length) state.lines.forEach(function (L) { if (L.stations.length >= 2) L.stations.forEach(function (id) { onLineIds[id] = 1; }); });
+    var onLineIds = null;
+    function findOnLine() { onLineIds = {}; state.lines.forEach(function (L) { if (L.stations.length >= 2) L.stations.forEach(function (id) { onLineIds[id] = 1; }); }); }   // v177: with the town's stops at most every 2 s, not every frame
     var reqGroups = null;
     var JR = state.req && state.req.jour;
     if (JR) {   // v104: journey, gold: legs done solid, the next leg dashed, the rest dotted
@@ -448,10 +449,10 @@
     ((state.req && state.req.active) || []).forEach(function (r) {   // v93: city requests, purple
       // v96: second circle on the asking town's nearest stop (what to connect to), its other stops dotted, and a dashed link between the two
       var tStops = [], tBest = null, tbd = Infinity;
-      state.stations.forEach(function (s0) { if (s0.town === r.town && (s0.cc || '') === (r.cc || '') && onLineIds[s0.id]) { tStops.push(s0); var d0 = Math.hypot(s0.x - r.spot.x, s0.y - r.spot.y); if (d0 < tbd) { tbd = d0; tBest = s0; } } });
-      var nc = nnCache[r.id], now0 = Date.now(), nn;   // v114: worked out at most every 2 s, not every frame
-      if (nc && now0 - nc.t < 2000 && nc.st === state) nn = nc.nn;
-      else { nn = TGGoals.reqNearest ? TGGoals.reqNearest(state, r, reqGroups || (reqGroups = TGGoals.netGroups(state))) : null; nnCache[r.id] = { t: now0, nn: nn, st: state }; }   // v102: nearest stop joined to the town's network, not only stops named after the town
+      var nc = nnCache[r.id], now0 = Date.now(), nn, fresh = nc && now0 - nc.t < 2000 && nc.st === state;
+      if (fresh) { tStops = nc.stops; tBest = nc.near; } else { if (!onLineIds) findOnLine(); state.stations.forEach(function (s0) { if (s0.town === r.town && (s0.cc || '') === (r.cc || '') && onLineIds[s0.id]) { tStops.push(s0); var d0 = Math.hypot(s0.x - r.spot.x, s0.y - r.spot.y); if (d0 < tbd) { tbd = d0; tBest = s0; } } }); }
+      if (fresh) nn = nc.nn;   // v114: worked out at most every 2 s, not every frame
+      else { nn = TGGoals.reqNearest ? TGGoals.reqNearest(state, r, reqGroups || (reqGroups = TGGoals.netGroups(state))) : null; nnCache[r.id] = { t: now0, nn: nn, st: state, stops: tStops, near: tBest }; }   // v102: nearest stop joined to the town's network, not only stops named after the town
       if (nn) tBest = nn.stop;
       if (r.type === 'feeder' || r.type === 'fresh') tBest = null;   // v106: nothing to join to: the marker is the whole request
       if (tBest) {
@@ -526,6 +527,23 @@
     if (dash) { end(); ctx.setLineDash([]); ctx.lineDashOffset = 0; } else if (any) ctx.stroke();
   }
 
+  /* v177: does any part of this line come within m px of the screen? Most of the lines in a world-wide network don't, and they cost time on every frame. */
+  function pathNear(g, m) {
+    var pts = g.path, x0 = V.cx - OX - (V.w / 2 + m) / V.s, x1 = V.cx - OX + (V.w / 2 + m) / V.s, y0 = V.cy - (V.h / 2 + m) / V.s, y1 = V.cy + (V.h / 2 + m) / V.s, i;
+    if (g.boxFor !== pts || g.boxN !== pts.length) {
+      var b = [Infinity, Infinity, -Infinity, -Infinity];
+      for (i = 0; i < pts.length; i++) { if (pts[i].x < b[0]) b[0] = pts[i].x; if (pts[i].y < b[1]) b[1] = pts[i].y; if (pts[i].x > b[2]) b[2] = pts[i].x; if (pts[i].y > b[3]) b[3] = pts[i].y; }
+      g.box = b; g.boxFor = pts; g.boxN = pts.length;
+    }
+    if (g.box[2] < x0 || g.box[0] > x1 || g.box[3] < y0 || g.box[1] > y1) return false;
+    for (i = 1; i < pts.length; i++) {
+      var a = pts[i - 1], c = pts[i];
+      if (Math.max(a.x, c.x) < x0 || Math.min(a.x, c.x) > x1 || Math.max(a.y, c.y) < y0 || Math.min(a.y, c.y) > y1) continue;
+      var dx = c.x - a.x, dy = c.y - a.y, k = [dx * (y0 - a.y) - dy * (x0 - a.x), dx * (y0 - a.y) - dy * (x1 - a.x), dx * (y1 - a.y) - dy * (x0 - a.x), dx * (y1 - a.y) - dy * (x1 - a.x)];
+      if (!(k[0] > 0 && k[1] > 0 && k[2] > 0 && k[3] > 0) && !(k[0] < 0 && k[1] < 0 && k[2] < 0 && k[3] < 0)) return true;   // the screen's corners are not all on one side of it
+    }
+    return false;
+  }
   function drawEndBar(a, b, width, color) {
     var pa = toScreen(a);
     if (pa.x < -40 || pa.y < -40 || pa.x > V.w + 40 || pa.y > V.h + 40) return;
@@ -549,7 +567,7 @@
         g.path.forEach(function (p) { mn = Math.min(mn, p.x); mx = Math.max(mx, p.x); });
         if (w0 && mx > x0w + w0) strokePath(g.path, lw * 0.55, L.color, [lw * 2.2, lw * 1.6], -w0);
         if (w0 && mn < x0w) strokePath(g.path, lw * 0.55, L.color, [lw * 2.2, lw * 1.6], w0);
-      } else strokePath(g.path, lw, L.color);
+      } else if (pathNear(g, 50)) strokePath(g.path, lw, L.color); else { ctx.globalAlpha = 1; return; }
       drawEndBar(g.path[0], g.path[1], lw, L.color);
       drawEndBar(g.path[g.path.length - 1], g.path[g.path.length - 2], lw, L.color);
       ctx.globalAlpha = 1;
@@ -574,7 +592,7 @@
       if (ui.speed > 0 && !state.over) g.t += dt * ui.speed * m.speed * 4 / (2 * Math.max(40, g.baseLen));
       var loop = S.isLoop(L);
       var load = state.stats && state.stats.lines[L.id] ? Math.min(1, state.stats.lines[L.id].load) : 0;
-      if (!ui.view.vehicles || !lineShown(L)) return;
+      if (!ui.view.vehicles || !lineShown(L) || !pathNear(g, 70)) return;
       var nDraw = Math.min(L.vehicles, V.s < 0.05 ? 15 : V.s < 0.2 ? 30 : 60), simple = V.s < FAR_S, sx = [];   // v114: fewer when zoomed far out, where they are specks   // big fleets are drawn as at most 60 vehicles per line, evenly spread, to keep the map smooth
       for (var i = 0; i < nDraw; i++) {
         var ph = ((g.t + i / nDraw) % 1 + 1) % 1, u, back;
@@ -745,12 +763,14 @@
     ctx.restore();
   }
 
+  var linesAt = null;
   function drawStations() {
     var r0 = stationRadius();
-    var perStation = new Map();
-    state.lines.forEach(function (L) {
-      L.stations.forEach(function (id) { perStation.set(id, (perStation.get(id) || 0) + 1); });
-    });
+    if (!linesAt || linesAt.st !== state || linesAt.gfx !== gfx || performance.now() - linesAt.t > 1000) {   // v177: counted again when a line changes (quickLayout, relayout), not on every frame
+      linesAt = { st: state, gfx: gfx, t: performance.now(), m: new Map() };
+      state.lines.forEach(function (L) { L.stations.forEach(function (id) { linesAt.m.set(id, (linesAt.m.get(id) || 0) + 1); }); });
+    }
+    var perStation = linesAt.m;
     var showNames = ui.view.names && V.s >= 0.9, vis = shownStations();
     var editEnds = null, eL = ui.editing ? S.lineById(state, ui.editing) : null;
     if (eL && eL.stations.length && !S.isLoop(eL)) editEnds = { color: eL.color, ids: [eL.stations[0], eL.stations[eL.stations.length - 1]] };
@@ -1311,12 +1331,19 @@
     g.font = size + 'px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif'; g.fillText(icon, w / 2, w / 2);
     return (emojiCache[k] = c);
   }
+  var lmNear = null;
   function drawLandmarks() {
     if (!ui.view.landmarks || !state.landmarks || !state.landmarks.length || V.s < 0.45) return;
     var big = V.s >= 0.9;
     ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     var lx0 = V.cx - OX - (V.w / 2 + 40) / V.s, lx1 = V.cx - OX + (V.w / 2 + 40) / V.s, ly0 = V.cy - (V.h / 2 + 30) / V.s, ly1 = V.cy + (V.h / 2 + 30) / V.s;
-    state.landmarks.forEach(function (l) {
+    var K = lmNear, all = state.landmarks;   // v177: only those within about a screen of the view are looked at each frame, not all 46,000
+    if (!K || K.all !== all || K.n !== all.length || lx0 < K.x0 || lx1 > K.x1 || ly0 < K.y0 || ly1 > K.y1 || lx1 - lx0 < (K.x1 - K.x0) / 6) {
+      var ex = lx1 - lx0, ey = ly1 - ly0;
+      K = lmNear = { all: all, n: all.length, x0: lx0 - ex, x1: lx1 + ex, y0: ly0 - ey, y1: ly1 + ey };
+      K.list = all.filter(function (l) { return l.x > K.x0 && l.x < K.x1 && l.y > K.y0 && l.y < K.y1; });
+    }
+    K.list.forEach(function (l) {
       if (l.x < lx0 || l.x > lx1 || l.y < ly0 || l.y > ly1) return;   // v167: before anything else: nearly all of them are off screen
       var def = TGOsm.LANDMARK[l.kind]; if (!def) return;
       if (!big && def.w === 0) return;   // universities and hospitals only when zoomed in
@@ -1595,6 +1622,7 @@
     if (state) { undoTrack(); updateAutoNames(); renderBanner(); }
   }
   function quickLayout(L) {
+    linesAt = null;
     var old = gfx.get(L.id), t = old ? old.t : 0, sMap = S.stationMap(state);
     if (L.stations.length < 2) { gfx.set(L.id, { segs: [], base: [], path: [], len: 0, baseLen: 0, t: t }); return; }
     var pts = L.stations.map(function (id) { return sMap.get(id); }), base = R.buildBasePath(pts, L.flips, false), len = R.pathLength(base);
@@ -3906,13 +3934,42 @@
    * and darken them with a CSS filter, so the game still works. */
   var TILE_KEY = 'transit-game-tilekey', tileLayer = null, keyTimer = null;
   function getTileKey() { try { return (localStorage.getItem(TILE_KEY) || '').trim(); } catch (e) { return ''; } }
+  /* v177: the bright OpenStreetMap tiles are darkened once, when each arrives. As a CSS filter on the whole map (five effects over the full screen) the
+     graphics chip had to do it all again for every frame, which made phones without a CARTO key crawl. Browsers without canvas filters keep the CSS one. */
+  var DIM = 'invert(1) hue-rotate(180deg) brightness(0.62) contrast(0.95) saturate(0.45)', dimWorker = null, dimJobs = {}, dimN = 0;
+  function canDim() {
+    if (dimWorker) return true;
+    if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined' || typeof OffscreenCanvasRenderingContext2D === 'undefined' || !('filter' in OffscreenCanvasRenderingContext2D.prototype)) return false;
+    try { dimWorker = new Worker('js/tileworker.js'); } catch (e) { return false; }
+    dimWorker.onmessage = function (e) { var f = dimJobs[e.data.id]; delete dimJobs[e.data.id]; if (f) f(e.data.blob); };
+    dimWorker.onerror = function () { var js = dimJobs; dimJobs = {}; dimWorker = { postMessage: function (m) { if (!m.drop) setTimeout(function () { var f = dimJobs[m.id]; delete dimJobs[m.id]; if (f) f(null); }, 0); } }; Object.keys(js).forEach(function (k) { js[k](null); }); };
+    return true;
+  }
+  function dimLayer(url, opt) {
+    var Dim = L.TileLayer.extend({
+      createTile: function (coords, done) {
+        var img = document.createElement('img'), id = ++dimN, from = this.getTileUrl(coords), made = null;
+        img.alt = ''; img.setAttribute('role', 'presentation'); img.dimId = id;
+        img.onload = function () { if (made) URL.revokeObjectURL(made); img.onload = null; done(null, img); };
+        img.onerror = function (e) { if (made) URL.revokeObjectURL(made); done(e, img); };
+        dimJobs[id] = function (blob) {
+          if (blob) { made = URL.createObjectURL(blob); img.src = made; }
+          else { img.style.filter = DIM; img.src = from; }   // the helper could not: this tile the old way
+        };
+        dimWorker.postMessage({ id: id, url: from, filter: DIM });
+        return img;
+      }
+    }), layer = new Dim(url, opt);
+    layer.on('tileunload', function (e) { var id = e.tile.dimId; if (dimJobs[id]) { delete dimJobs[id]; dimWorker.postMessage({ id: id, drop: true }); } });
+    return layer;
+  }
   function setTiles() {
     if (tileLayer) map.removeLayer(tileLayer);
     var key = getTileKey();
-    document.body.classList.toggle('dimtiles', !key);
+    document.body.classList.toggle('dimtiles', !key && !canDim());
     tileLayer = key
       ? L.tileLayer('https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}.png?key=' + encodeURIComponent(key), { maxZoom: 20, attribution: '© OpenStreetMap contributors © CARTO' })
-      : L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' });
+      : (canDim() ? dimLayer : L.tileLayer)('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' });
     tileLayer.addTo(map);
     tileLayer.on('tileload', function () { tilesLoaded = true; });
     tileLayer.on('tileerror', function () { tileErrors++; if (key && tileErrors === 6 && !tilesLoaded) toast('Map tiles are not loading. Check the map key.', 6000); });
