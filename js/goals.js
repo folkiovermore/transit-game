@@ -40,7 +40,7 @@
   var LM_M = 500;                                    // v137: a landmark counts with a stop within 500 m (was 400 m)
   var TOWN_M = 2500, AREA_M = 800;                    // v137: town and border-town requests 2.5 km (was 1 km), neighbourhoods 800 m (was 500 m)
   var SPOT_M = 1000;                                  // v103: "Serve the marked busy area" counts a stop within 1 km (was 400 m)
-  var LONG_GOALS = { corridor: 1, capitals: 1, capitalsair: 1, roundworld: 1, busyair: 1, islandair: 1, national: 1, olympic: 1, borders: 1, metrocities: 1 };   // 180 days before they are retired
+  var LONG_GOALS = { corridor: 1, capitals: 1, capitalsair: 1, roundworld: 1, busyair: 1, islandair: 1, national: 1, olympic: 1, borders: 1, metrocities: 1, famous: 1, regions: 1 };   // 180 days before they are retired
   var RETIRE_DAYS = 90;
   function goalDays(g) { return LONG_GOALS[g.key] ? 2 * RETIRE_DAYS : RETIRE_DAYS; }   // v125: how long a goal without a deadline stays                               // v102: a goal without a deadline that is still open after this many days makes way for a new one
   function niceRound(v) {                             // 2 significant digits
@@ -464,6 +464,73 @@
   function topCities(cc) {   // the 5 biggest cities of a country (no suburbs or districts)
     return (PLACES || []).filter(function (P) { return P.cc === cc && !P.d && !P.sat && P.p >= 50000; }).sort(function (a, b) { return b.p - a.p; }).slice(0, 5);
   }
+  /* v176: the regions of a country, each with its main city (~ : either one counts). Only countries where every region has a city in data/cities.json. */
+  var REGIONS = {
+    PL: "Dolnośląskie:Wrocław|Kujawsko-Pomorskie:Bydgoszcz~Toruń|Lubelskie:Lublin|Lubuskie:Gorzów Wielkopolski~Zielona Góra|Łódzkie:Łódź|Małopolskie:Kraków|Mazowieckie:Warsaw|Opolskie:Opole|Podkarpackie:Rzeszów|Podlaskie:Białystok|Pomorskie:Gdańsk|Śląskie:Katowice|Świętokrzyskie:Kielce|Warmińsko-Mazurskie:Olsztyn|Wielkopolskie:Poznań|Zachodniopomorskie:Szczecin",
+    DE: "Baden-Württemberg:Stuttgart|Bavaria:Munich|Berlin:Berlin|Brandenburg:Potsdam|Bremen:Bremen|Hamburg:Hamburg|Hesse:Wiesbaden|Lower Saxony:Hannover|Mecklenburg-Vorpommern:Schwerin|North Rhine-Westphalia:Düsseldorf|Rhineland-Palatinate:Mainz|Saarland:Saarbrücken|Saxony:Dresden|Saxony-Anhalt:Magdeburg|Schleswig-Holstein:Kiel|Thuringia:Erfurt",
+    FR: "Auvergne-Rhône-Alpes:Lyon|Bourgogne-Franche-Comté:Dijon|Brittany:Rennes|Centre-Val de Loire:Orléans|Corsica:Ajaccio|Grand Est:Strasbourg|Hauts-de-France:Lille|Île-de-France:Paris|Normandy:Rouen|Nouvelle-Aquitaine:Bordeaux|Occitanie:Toulouse|Pays de la Loire:Nantes|Provence-Alpes-Côte d'Azur:Marseille",
+    ES: "Andalusia:Sevilla|Aragon:Zaragoza|Asturias:Oviedo|Balearic Islands:Palma|Basque Country:Gasteiz / Vitoria|Canary Islands:Las Palmas de Gran Canaria~Santa Cruz de Tenerife|Cantabria:Santander|Castile and León:Valladolid|Castilla-La Mancha:Toledo|Catalonia:Barcelona|Extremadura:Mérida|Galicia:Santiago de Compostela|La Rioja:Logroño|Madrid:Madrid|Murcia:Murcia|Navarre:Pamplona|Valencian Community:Valencia",
+    IT: "Abruzzo:L'Aquila|Aosta Valley:Aosta|Apulia:Bari|Basilicata:Potenza|Calabria:Catanzaro|Campania:Naples|Emilia-Romagna:Bologna|Friuli Venezia Giulia:Trieste|Lazio:Rome|Liguria:Genoa|Lombardy:Milan|Marche:Ancona|Molise:Campobasso|Piedmont:Turin|Sardinia:Cagliari|Sicily:Palermo|Trentino-Alto Adige:Trento|Tuscany:Florence|Umbria:Perugia|Veneto:Venice",
+    PT: "Aveiro:Aveiro|Beja:Beja|Braga:Braga|Bragança:Bragança|Castelo Branco:Castelo Branco|Coimbra:Coimbra|Évora:Évora|Faro:Faro|Guarda:Guarda|Leiria:Leiria|Lisbon:Lisbon|Portalegre:Portalegre|Porto:Porto|Santarém:Santarém|Setúbal:Setúbal|Viana do Castelo:Viana do Castelo|Vila Real:Vila Real|Viseu:Viseu",
+    CZ: "Prague and Central Bohemia:Prague|South Bohemia:České Budějovice|Plzeň:Plzeň~Pilsen|Karlovy Vary:Karlovy Vary|Ústí nad Labem:Ústí nad Labem|Liberec:Liberec|Hradec Králové:Hradec Králové|Pardubice:Pardubice|Vysočina:Jihlava|South Moravia:Brno|Olomouc:Olomouc|Moravia-Silesia:Ostrava|Zlín:Zlín",
+    NL: "Drenthe:Assen|Flevoland:Lelystad|Friesland:Leeuwarden|Gelderland:Arnhem|Groningen:Groningen|Limburg:Maastricht|North Brabant:s-Hertogenbosch~'s-Hertogenbosch~Den Bosch|North Holland:Haarlem|Overijssel:Zwolle|South Holland:The Hague~Den Haag|Utrecht:Utrecht|Zeeland:Middelburg"
+  };
+  var REGION_WORD = { PL: 'voivodeship', DE: 'state', PT: 'district', NL: 'province', ES: 'autonomous community' };
+  function regionsOf(state, m, cc) {   // -> { served: ['Lubelskie (Lublin)'], missing: [the same, nearest to your stops first] }
+    return memo(m, 'reg' + cc, function () {
+      var o = { served: [], missing: [] }, st = memo(m, 'gstops', function () { return groundStops(state); });
+      REGIONS[cc].split('|').forEach(function (row) {
+        var a = row.split(':'), hit = null, best = null;
+        a[1].split('~').forEach(function (n) {
+          var P = placeOf(n, cc), d = Infinity; if (!P) return;
+          st.forEach(function (q) { var e = Math.hypot(q.x - P.x, q.y - P.y); if (e < d) { d = e; } });
+          if (!best || d < best.d) best = { P: P, d: d };
+        });
+        if (!best) return;
+        hit = st.some(function (q) { return Math.abs(q.x - best.P.x) < 6000 && Math.abs(q.y - best.P.y) < 6000 && distM(state, q, best.P) <= CITY_M; });
+        var nm = a[0] === best.P.n ? a[0] : a[0] + ' (' + best.P.n + ')';
+        if (hit) o.served.push(nm); else o.missing.push({ n: nm, d: best.d });
+      });
+      o.missing = o.missing.sort(function (x, y) { return x.d - y.d; }).map(function (q) { return q.n; });
+      return o;
+    });
+  }
+  /* v176: famous routes, each stop checked against at least one source (see README); real lines of any kind, with changes, may join them */
+  var FAMOUS = [
+    ['Orient Express', 'the 1888-89 timetable of the most famous train of all', 'Paris:FR|Munich:DE|Vienna:AT|Budapest:HU|Belgrade:RS|Istanbul:TR'],
+    ['Simplon Orient Express', 'the southern Orient Express, through the Simplon Tunnel from 1919', 'Paris:FR|Lausanne:CH|Milan:IT|Venice:IT|Belgrade:RS|Sofia:BG|Istanbul:TR'],
+    ['Nord Express', 'the luxury train of 1896, sent to Warsaw after the First World War', 'Paris:FR|Köln:DE|Hannover:DE|Berlin:DE|Warsaw:PL'],
+    ['Sud Express', 'from Paris to Lisbon, by way of Salamanca since 1895', 'Paris:FR|Bordeaux:FR|Salamanca:ES|Lisbon:PT'],
+    ['Rheingold', 'the 1928 luxury train along the Rhine', 'Amsterdam:NL|Düsseldorf:DE|Köln:DE|Mainz:DE|Mannheim:DE|Karlsruhe:DE|Basel:CH'],
+    ['Flying Scotsman', 'the classic train from London to Scotland', 'London:GB|York:GB|Newcastle upon Tyne:GB|Edinburgh:GB'],
+    ['Camino de Santiago', 'the French Way of the pilgrims across Spain', 'Pamplona:ES|Logroño:ES|Burgos:ES|León:ES|Ponferrada:ES|Santiago de Compostela:ES'],
+    ['Via Francigena', 'the pilgrims\' road from Canterbury to Rome', 'Canterbury:GB|Reims:FR|Besançon:FR|Lausanne:CH|Aosta:IT|Pavia:IT|Lucca:IT|Siena:IT|Rome:IT'],
+    ['Amber Road', 'the ancient trade route from the Baltic to the Danube', 'Gdańsk:PL|Bydgoszcz:PL|Konin:PL|Kalisz:PL|Wrocław:PL|Kłodzko:PL|Brno:CZ|Vienna:AT'],
+    ['Route 66', 'the Mother Road across America', 'Chicago:US|St. Louis:US|Tulsa:US|Oklahoma City:US|Amarillo:US|Albuquerque:US|Flagstaff:US|Los Angeles:US'],
+    ['California Zephyr', 'the train over the Rockies and the Sierra Nevada', 'Chicago:US|Omaha:US|Denver:US|Salt Lake City:US|Reno:US|Oakland:US'],
+    ['Acela', 'the fast line of the American east coast', 'Boston:US|New York City:US|Philadelphia:US|Baltimore:US|Washington, D.C.:US']
+  ];
+  function famousTowns(F) {   // null when one of the cities is not in the list of places
+    var out = F[2].split('|').map(function (x) { var a = x.split(':'), P = placeOf(a[0], a[1]); return P ? { n: a[0] === 'Köln' ? 'Cologne' : P.n, x: P.x, y: P.y, r: CITY_M } : null; });
+    return out.every(Boolean) ? out : null;
+  }
+  /* v176: airports with flights and no ground stop within 3 km, each with the real city it most likely serves */
+  function lonelyAirports(state, m) {
+    return memo(m, 'lonely', function () {
+      var g = memo(m, 'gstops', function () { return groundStops(state); }), out = [];
+      airInfo(state).airports.forEach(function (a) {
+        var s0 = a.s, lim = CORRIDOR_M / S.mScale(state, s0.y) * 1.02, best = null, bw = 0;
+        if (!s0.cc || g.some(function (q) { return Math.abs(q.x - s0.x) < lim && Math.abs(q.y - s0.y) < lim && distM(state, q, s0) <= CORRIDOR_M; })) return;
+        (PLACES || []).forEach(function (P) {
+          if (P.d || P.cc !== s0.cc || P.p < 50000 || Math.abs(P.x - s0.x) > 30000 || Math.abs(P.y - s0.y) > 30000) return;
+          var d = distM(state, P, s0); if (d < 2000 || d > 60000) return;
+          var w = P.p * Math.exp(-d / 20000); if (w > bw) { bw = w; best = { P: P, d: d }; }
+        });
+        if (best) out.push({ s: s0, P: best.P, d: best.d, n: a.lines.length, near: g.some(function (q) { return Math.abs(q.x - best.P.x) < 4000 && Math.abs(q.y - best.P.y) < 4000 && distM(state, q, best.P) <= 5000; }) });
+      });
+      return out;
+    });
+  }
   function nationalNet(state, m, list) {   // the most of these cities joined in one network without flights
     var ground = memo(m, 'gnet', function () { return netGroups(state, true); }), st = memo(m, 'gstops', function () { return groundStops(state); }), per = {};
     list.forEach(function (P) {
@@ -870,6 +937,32 @@
       var k = pickWeighted(state, c, function (q) { return q.b * q.b; }), nm = countryName(state, k.cc);
       return { kind: 'build', title: 'National network: the 5 biggest cities of ' + nm, desc: 'Join ' + k.L.map(function (P) { return P.n; }).join(', ') + ' in one network without flights (trains, coaches, buses, ferries; changes fine). A city counts with a stop within 10 km of its centre.', cc: k.cc, target: 5, reward: round5k(base * 3) };
     },
+    // ---------- v176 ----------
+    famous: function (state, m, base) {   // the cities of a legendary route joined one after another on the ground
+      if (!PLACES || !m.lines) return null;
+      var ground = memo(m, 'gnet', function () { return netGroups(state, true); }), st = memo(m, 'gstops', function () { return groundStops(state); }), c = [];
+      FAMOUS.forEach(function (F) {
+        var T = famousTowns(F); if (!T) return;
+        var n = T.filter(function (P) { var w = P.r / S.mScale(state, P.y) * 1.02; return st.some(function (q) { return Math.abs(q.x - P.x) < w && Math.abs(q.y - P.y) < w && distM(state, q, P) <= P.r; }); }).length;
+        if (n && corridorLegs(state, T, ground, st) < T.length - 1) c.push({ F: F, T: T, w: n * n / T.length });
+      });
+      if (!c.length) return null;
+      var k = pickWeighted(state, c, function (q) { return q.w; });
+      return { kind: 'build', title: 'Famous route: ' + k.F[0], desc: 'Follow ' + k.F[1] + ': join ' + k.T.map(function (P) { return P.n; }).join(' → ') + ' on the ground (trains, coaches, buses, ferries; any lines, changes fine; no flights). A stop within ' + CITY_M / 1000 + ' km of each centre counts.', towns: k.T, target: k.T.length - 1, reward: round5k(base * (2 + k.T.length * 0.4)) };
+    },
+    regions: function (state, m, base) {   // every region of a country you already serve
+      if (!PLACES || !m.lines) return null;
+      var c = m.ccs.filter(function (cc) { return REGIONS[cc]; }).map(function (cc) { return { cc: cc, r: regionsOf(state, m, cc) }; }).filter(function (q) { return q.r.served.length && q.r.missing.length; });
+      if (!c.length) return null;
+      var k = pickWeighted(state, c, function (q) { return q.r.served.length; }), n = k.r.served.length, all = n + k.r.missing.length, T = k.r.missing.length <= 6 ? all : n + 5, w = REGION_WORD[k.cc] || 'region', ws = w.replace(/y$/, 'ie') + 's';
+      return { kind: 'build', title: (T === all ? 'Every ' + w + ' of ' + countryName(state, k.cc) : 'Around ' + countryName(state, k.cc) + ': ' + T + ' of ' + all + ' ' + ws), desc: 'Have a ground stop within ' + CITY_M / 1000 + ' km of the main city in ' + (T === all ? 'all ' + all : T + ' of the ' + all) + ' ' + ws + '. They don\'t have to be joined.', cc: k.cc, target: T, reward: round5k(base * (1.5 + (T - n) * 0.5)) };
+    },
+    airsave: function (state, m, base) {   // an airport with flights and no way to get there on the ground
+      if (!PLACES || !m.modes.plane) return null;
+      var c = lonelyAirports(state, m).filter(function (a) { return !ensureReq(state).active.some(function (q) { return q.airId === a.s.id; }); }); if (!c.length) return null;
+      var k = pickWeighted(state, c, function (a) { return a.n * Math.sqrt(a.P.p) * (a.near ? 8 : 1); }), nm = /…$/.test(k.s.name || '…') ? k.P.n + ' airport' : k.s.name;   // your lines already in the city: much more likely
+      return { kind: 'build', title: 'Rescue ' + nm, desc: nm + ' has flights but no way to get there on the ground. Join it to ' + k.P.n + ' (' + Math.round(k.d / 1000) + ' km) by train, bus, coach, tram or metro; changes fine. Needs a stop within ' + CORRIDOR_M / 1000 + ' km of the airport and one within 5 km of the centre of ' + k.P.n + '.', sid: k.s.id, towns: [{ n: nm, x: k.s.x, y: k.s.y }, { n: k.P.n, x: k.P.x, y: k.P.y, r: 5000 }], target: 1, reward: round5k(base * 2) };
+    },
     citylines: function (state, m, base) {
       var t = townStats(state, m).lines; if (!t || m.lines < 3) return null;
       var T = t.n + 1;
@@ -922,6 +1015,13 @@
       case 'domestic': { var dm = airInfo(state).domestic; f = dm.n / g.target; text = 'Best: ' + dm.n + (dm.cc ? ' in ' + dm.cc : '') + ' of ' + g.target; break; }
       case 'islandair': { var il = islandsServed(state); f = il.served.length / g.target; text = il.served.length + ' of ' + g.target + (il.served.length ? ' (' + il.served.join(', ') + ')' : ''); break; }
       case 'corridor': { var cl = corridorLegs(state, g.towns); f = cl / g.target; text = cl + ' of ' + g.target + ' legs joined' + (cl < g.target ? ' · next: ' + g.towns[firstOpenLeg(state, g.towns)].n + ' → ' + g.towns[firstOpenLeg(state, g.towns) + 1].n : ''); break; }
+      case 'famous': { var fo = firstOpenLeg(state, g.towns), fl0 = corridorLegs(state, g.towns); f = fl0 / g.target; text = fl0 + ' of ' + g.target + ' legs joined' + (fl0 < g.target ? ' · next: ' + g.towns[fo].n + ' → ' + g.towns[fo + 1].n : ''); break; }
+      case 'regions': { var rg0 = PLACES ? regionsOf(state, m, g.cc) : { served: [], missing: [] }; f = rg0.served.length / g.target; text = rg0.served.length + ' of ' + g.target + (rg0.served.length ? ' (' + rg0.served.join(', ') + ')' : ''); break; }
+      case 'airsave': {
+        var as = S.stationMap(state).get(g.sid); if (!as) { bad = 'That airport stop is gone'; text = 'Airport gone'; break; }
+        g.towns[0].x = as.x; g.towns[0].y = as.y;   // it may have been moved
+        f = corridorLegs(state, g.towns); text = f ? 'Joined' : 'Not joined to ' + g.towns[1].n + ' on the ground yet'; break;
+      }
       case 'capitalsair': { var cj3 = capitalsJoined(state, true); f = cj3.best / g.target; text = cj3.best + ' of ' + g.target + (cj3.bestNames.length ? ' (' + cj3.bestNames.join(', ') + ')' : ''); break; }
       case 'capitals': { var cj2 = capitalsJoined(state, false); f = cj2.best / g.target; text = cj2.best + ' of ' + g.target + (cj2.bestNames.length ? ' (' + cj2.bestNames.join(', ') + ')' : ''); break; }
       case 'landmark':
@@ -1068,6 +1168,7 @@
       case 'islandair': { var im = islandsServed(state).missing; return im.length ? 'Near your airports: ' + im.slice(0, 5).join(', ') : ''; }
       case 'millioncity': case 'olympic': { var ms = (g.key === 'olympic' ? olympics : millions)(state, m).missing; return ms.length ? (g.key === 'olympic' ? 'Still missing, nearest first: ' : 'Nearest to your stops: ') + ms.slice(0, g.key === 'olympic' ? 23 : 3).map(function (P) { return P.n; }).join(', ') : ''; }
       case 'national': { if (!PLACES) return ''; var tc = topCities(g.cc), jn = nationalNet(state, m, tc), left = tc.filter(function (P) { return jn.indexOf(P.n) < 0; }).map(function (P) { return P.n; }); return left.length ? 'Still to join: ' + left.join(', ') : ''; }
+      case 'regions': { var rm = PLACES ? regionsOf(state, m, g.cc).missing : []; return rm.length ? 'Still missing, nearest first: ' + rm.join(', ') : ''; }
       case 'citymodes': return 'Any city counts. Most modes now: ' + townStats(state, m).all.slice().sort(function (a, b) { return b.nm - a.nm; }).slice(0, 4).map(function (t) { return t.town + ' ' + t.nm; }).join(', ');
       case 'hub': return nearTarget(stopCounts(), g.target, 'lines');
       case 'airhub': case 'airhub2': return nearTarget(stopCounts(function (L) { return S.MODES[L.mode].straight; }), g.key === 'airhub2' ? 5 : g.target, 'routes');
@@ -1149,10 +1250,10 @@
     return added;
   }
   /* v104: goals that send you somewhere on the map come up 3x as often, number goals (save, earn, carry X) a third as often */
-  var PLACE_GOALS = { corridor: 1, capitals: 1, capitalsair: 1, busyair: 1, aircountries: 1, worldhub: 1, roundworld: 1, domestic: 1, islandair: 1, spot: 1, landmark: 1, landmarks: 1, quickplace: 1, places: 1, countries: 1, crossborder: 1, continents: 1, longflight: 1, millioncity: 1, olympic: 1, borders: 1, national: 1, metrocities: 1, lmkind: 1 };
+  var PLACE_GOALS = { corridor: 1, capitals: 1, capitalsair: 1, busyair: 1, aircountries: 1, worldhub: 1, roundworld: 1, domestic: 1, islandair: 1, spot: 1, landmark: 1, landmarks: 1, quickplace: 1, places: 1, countries: 1, crossborder: 1, continents: 1, longflight: 1, millioncity: 1, olympic: 1, borders: 1, national: 1, metrocities: 1, lmkind: 1, famous: 1, regions: 1, airsave: 1 };
   function goalWeight(k) { return PLACE_GOALS[k] ? 3 : kindOf(k) === 'numbers' ? 0.33 : 1; }
   function remember(G, key) { if (!G.recent) G.recent = []; G.recent.unshift(key); if (G.recent.length > 12) G.recent.length = 12; }
-  function kindOf(key) { return { linelen: 'build', places: 'build', countries: 'build', lines: 'build', modeline: 'build', pax: 'numbers', dailyriders: 'numbers', profit: 'numbers', balance: 'numbers', spot: 'contract', ridersoon: 'contract', busonly: 'challenge', allprofit: 'challenge', airline: 'challenge', starline: 'challenge', hub: 'build', fleet: 'numbers', stops: 'build', modemix: 'build', longstops: 'build', crossborder: 'build', modekm: 'build', namer: 'build', reachpop: 'numbers', reachjobs: 'numbers', busyline: 'numbers', waiting: 'challenge', quickbal: 'contract', quickprofit: 'contract', quickstops: 'contract', loop: 'build', modehub: 'build', continents: 'build', airhub: 'build', modefleet: 'numbers', moderiders: 'numbers', modecount: 'build', groundkm: 'build', netmodes: 'build', longflight: 'build', rescue: 'contract', quickplace: 'contract', landmark: 'build', realnames: 'build', walklinks: 'build', upgrade: 'build', landmarks: 'build', lean: 'challenge', corridor: 'build', capitals: 'build', capitalsair: 'build', busyair: 'build', aircountries: 'build', airhub2: 'build', worldhub: 'build', roundworld: 'build', airrail: 'build', domestic: 'build', islandair: 'build', millioncity: 'build', olympic: 'build', borders: 'build', national: 'build', citylines: 'build', citymodes: 'build', metrocities: 'build', lmkind: 'build' }[key]; }
+  function kindOf(key) { return { linelen: 'build', places: 'build', countries: 'build', lines: 'build', modeline: 'build', pax: 'numbers', dailyriders: 'numbers', profit: 'numbers', balance: 'numbers', spot: 'contract', ridersoon: 'contract', busonly: 'challenge', allprofit: 'challenge', airline: 'challenge', starline: 'challenge', hub: 'build', fleet: 'numbers', stops: 'build', modemix: 'build', longstops: 'build', crossborder: 'build', modekm: 'build', namer: 'build', reachpop: 'numbers', reachjobs: 'numbers', busyline: 'numbers', waiting: 'challenge', quickbal: 'contract', quickprofit: 'contract', quickstops: 'contract', loop: 'build', modehub: 'build', continents: 'build', airhub: 'build', modefleet: 'numbers', moderiders: 'numbers', modecount: 'build', groundkm: 'build', netmodes: 'build', longflight: 'build', rescue: 'contract', quickplace: 'contract', landmark: 'build', realnames: 'build', walklinks: 'build', upgrade: 'build', landmarks: 'build', lean: 'challenge', corridor: 'build', capitals: 'build', capitalsair: 'build', busyair: 'build', aircountries: 'build', airhub2: 'build', worldhub: 'build', roundworld: 'build', airrail: 'build', domestic: 'build', islandair: 'build', millioncity: 'build', olympic: 'build', borders: 'build', national: 'build', citylines: 'build', citymodes: 'build', metrocities: 'build', lmkind: 'build', famous: 'build', regions: 'build', airsave: 'build' }[key]; }
 
   /* Drop a goal you do not want, free. A different one takes its place. */
   function skip(state, id) {
@@ -1609,13 +1710,14 @@
     return null;
   }
   function legJoined(state, a, b, stops, ground) {
-    var ga = {}, ok = false;
-    stops.forEach(function (s0) { if (distM(state, s0, a) <= CORRIDOR_M) { var g = ground(s0.id); if (g !== null) ga[g] = 1; } });
-    stops.forEach(function (s0) { if (!ok && distM(state, s0, b) <= CORRIDOR_M && ga[ground(s0.id)]) ok = true; });
+    var ga = {}, ok = false, ra = (a.r || CORRIDOR_M) / S.mScale(state, a.y) * 1.02, rb = (b.r || CORRIDOR_M) / S.mScale(state, b.y) * 1.02;
+    function box(q, c, w) { return Math.abs(q.y - c.y) < w && Math.abs(S.wrapDx(q.x - c.x, state.wsz)) < w; }
+    stops.forEach(function (s0) { if (box(s0, a, ra) && distM(state, s0, a) <= (a.r || CORRIDOR_M)) { var g = ground(s0.id); if (g !== null) ga[g] = 1; } });
+    stops.forEach(function (s0) { if (!ok && box(s0, b, rb) && distM(state, s0, b) <= (b.r || CORRIDOR_M) && ga[ground(s0.id)]) ok = true; });
     return ok;
   }
-  function corridorLegs(state, towns) {
-    var ground = netGroups(state, true), stops = groundStops(state), n = 0;
+  function corridorLegs(state, towns, ground, stops) {
+    ground = ground || netGroups(state, true); stops = stops || groundStops(state); var n = 0;
     for (var i = 0; i < towns.length - 1; i++) if (legJoined(state, towns[i], towns[i + 1], stops, ground)) n++;
     return n;
   }
@@ -1726,7 +1828,7 @@
     for (var i = 0; i < keys.length; i++) { t -= Math.sqrt(cities[keys[i]].stops.length); if (t <= 0) { C = cities[keys[i]]; break; } }
     var allOn = []; state.stations.forEach(function (s0) { if (on[s0.id]) allOn.push(s0); });
     // v104: more kinds of request. Each is tried in a random order weighted as below; the old area/town requests are the fallback.
-    var kinds = [['poi', 0.25], ['airport', 0.15], ['border', 0.15], ['fresh', 0.12], ['stlink', 0.15], ['feeder', 0.15], ['twin', 0.12], ['ferry', 0.15]], order = [];   // v106: stlink, feeder, twin
+    var kinds = [['poi', 0.25], ['airport', 0.15], ['border', 0.15], ['fresh', 0.12], ['stlink', 0.15], ['feeder', 0.15], ['twin', 0.12], ['ferry', 0.15], ['outing', 0.22]], order = [];   // v106: stlink, feeder, twin
     while (kinds.length) { var tk = 0; kinds.forEach(function (k) { tk += k[1]; }); var pk = rnd(state) * tk, ki = 0; for (; ki < kinds.length - 1; ki++) { pk -= kinds[ki][1]; if (pk <= 0) break; } order.push(kinds.splice(ki, 1)[0][0]); }
     if (rnd(state) < 0.4) order = [];   // about 40% of requests stay the classic neighbourhood or town ones
     for (var oi = 0; oi < order.length; oi++) { var nq = NEW_REQ[order[oi]](state, C, allOn, cities); if (nq) return nq; }
@@ -1778,7 +1880,7 @@
      fresh:   a real city of 100,000+ within 300 km of your network that you have not touched yet asks for a network of its own: 3 stops on working lines within 8 km. */
   function reqBase(state, C, type, extra) {
     var R = ensureReq(state), b = rewardBase(state);
-    var days = { poi: 40, airport: 60, border: 75, fresh: 90, stlink: 60, feeder: 40, twin: 90, ferry: 60 }[type], mult = { poi: 1.6, airport: 2.0, border: 2.6, fresh: 3.0, stlink: 2.0, feeder: 1.6, twin: 3.0, ferry: 2.2 }[type];
+    var days = { poi: 40, airport: 60, border: 75, fresh: 90, stlink: 60, feeder: 40, twin: 90, ferry: 60, outing: 75 }[type], mult = { poi: 1.6, airport: 2.0, border: 2.6, fresh: 3.0, stlink: 2.0, feeder: 1.6, twin: 3.0, ferry: 2.2, outing: 2.0 }[type];
     var r = { id: R.nid++, type: type, city: C.key, town: C.town, cc: C.cc, start: state.day, deadline: state.day + days, reward: round5k(b * mult), jobs: 0 };
     Object.keys(extra).forEach(function (k) { r[k] = extra[k]; });
     return r;
@@ -1917,6 +2019,58 @@
     var pick = pickWeighted(state, cand, function (c) { return Math.sqrt(c.w) * (Object.keys(modes[c.s.id]).some(function (md) { return md === 'hsr' || md === 'intercity'; }) ? 2 : 1); });
     var C = cities[pick.k] || { key: pick.k, town: pick.s.town, cc: pick.s.cc || '' };
     return reqBase(state, C, 'feeder', { spot: { x: pick.s.x, y: pick.s.y }, r: 350, stopId: pick.s.id, place: pick.s.name, km: 0, pop: 0 });
+  };
+  /* v176: a day out. How many lines someone from a town has to take to each stop, without flights: 1 = direct, 2 = one change (a short walk between stops counts as one) */
+  function ridesFrom(state, city) {
+    var sMap = S.stationMap(state), lines = working(state).filter(function (L) { return L.vehicles > 0 && !S.MODES[L.mode].straight; }), at = {}, walk = {}, rides = {}, usedL = {}, front = [];
+    lines.forEach(function (L) { L.stations.forEach(function (id) { (at[id] = at[id] || []).push(L); }); });
+    S.walkLinks(state, sMap, lines).forEach(function (w) { (walk[w.a] = walk[w.a] || []).push(w.b); (walk[w.b] = walk[w.b] || []).push(w.a); });
+    Object.keys(at).forEach(function (id) { if (cityKey(sMap.get(+id)) === city) { rides[id] = 0; front.push(id); } });
+    for (var n = 1; n <= 6 && front.length; n++) {
+      var board = {}, next = [];
+      front.forEach(function (id) { board[id] = 1; if (n > 1) (walk[id] || []).forEach(function (b) { board[b] = 1; }); });
+      Object.keys(board).forEach(function (id) { (at[id] || []).forEach(function (L) {
+        if (usedL[L.id]) return; usedL[L.id] = 1;
+        L.stations.forEach(function (o) { if (rides[o] === undefined) { rides[o] = n; next.push(o); } });
+      }); });
+      front = next;
+    }
+    return rides;
+  }
+  function nearestTown(state, p) {
+    var b = null, bd = Infinity;
+    (PLACES || []).forEach(function (P) { if (P.d || Math.abs(P.x - p.x) > 20000 || Math.abs(P.y - p.y) > 20000) return; var d = Math.hypot(P.x - p.x, P.y - p.y); if (d < bd) { bd = d; b = P; } });
+    return b;
+  }
+  function outingRides(state, spot, r, rides) {   // the fewest lines to a stop near the spot; 0 = no stop there, Infinity = a stop, but no way
+    var sMap = S.stationMap(state), best = 0, lim = r / S.mScale(state, spot.y) * 1.02;
+    groundStops(state).forEach(function (q) { if (Math.abs(q.x - spot.x) > lim || Math.abs(q.y - spot.y) > lim || distM(state, q, spot) > r) return; var n = rides[q.id]; n = n === undefined ? Infinity : Math.max(1, n); if (!best || n < best) best = n; });
+    return best;
+  }
+  // the map calls every petting farm a zoo and every play hall a theme park: only names that sound like the real thing are asked for
+  var OUTING = { zoo: 3, themepark: 3, museum: 0.5 }, OUTING_NAME = {
+    zoo: /\bzoo|zool|aquari|acquario|ocean[aá]r|sea life|safari|wildlife|biopar[ck]|tierpark|tiergarten|m[eé]nagerie|parc animalier/i,
+    themepark: /disney|universal studios|legoland|six flags|parque warner|ast[eé]rix|tayto|emerald park|phantasialand|heide park|europa-park|movie park|energylandia|gardaland|magicland|mirabilandia|chessington|thorpe park|alton towers|port ?aventura|efteling|tibidabo|parque de atracciones|jardin d.acclimatation|lun[ae] ?park|prater|busch gardens|seaworld|knott|isla m[aá]gica|zoomarine|france miniature|portugal dos|theme park|amusement park|freizeitpark|wesołe miasteczko|cinecitt/i,
+    museum: /national|nacional|nazionale|narodowe|prado|louvre|orsay|pompidou|guggenheim|british museum|science (museum|cent)|natural history|histoire naturelle|reina sof|thyssen|gulbenkian|uffizi|borghese|capitolin|\btate\b|victoria and albert|polin|powstania|kopernik|deutsches|picasso|transport museum|railway museum|rodin|modern art|arte moderna/i
+  }, NOT_OUTING = /mini|petting|streichel|kinder|children|kids|farm|trampoline|adventure park|discovery cent|playground|depot|stare zoo|kleine|heimat/i;
+  NEW_REQ.outing = function (state, C) {
+    if (!state.landmarks || !state.landmarks.length || C.stops.length < 3) return null;
+    var ms = S.mScale(state, C.stops[0].y), pad = 60000 / ms, c0 = C.stops[0], rides = null, near = [];
+    state.landmarks.forEach(function (l) {
+      if (!OUTING[l.kind] || !goodPoiName(l.name) || !OUTING_NAME[l.kind].test(l.name) || NOT_OUTING.test(l.name) || Math.abs(l.x - c0.x) > pad || Math.abs(l.y - c0.y) > pad) return;
+      var d = Infinity; C.stops.forEach(function (s0) { d = Math.min(d, distM(state, l, s0)); });
+      if (d < 3000 || d > 60000 || ensureReq(state).active.some(function (q) { return q.lmId === l.id; })) return;
+      near.push({ l: l, d: d });
+    });
+    for (var tries = 0; tries < 25 && near.length; tries++) {
+      var k = pickWeighted(state, near, function (q) { return OUTING[q.l.kind] * Math.exp(-q.d / 25000); }); near.splice(near.indexOf(k), 1);
+      var np = nearestTown(state, k.l); if (np && C.cc && np.cc !== C.cc) continue;   // over the border: no
+      rides = rides || ridesFrom(state, C.key);
+      var n = outingRides(state, k.l, LM_M, rides);
+      if (n && n <= 2 || (!n && rnd(state) < 0.6)) continue;   // good already; places that have a stop of yours come up more often
+      return reqBase(state, C, 'outing', { spot: { x: k.l.x, y: k.l.y }, r: LM_M, place: k.l.name, lmId: k.l.id, lmKind: k.l.kind, km: Math.round(k.d / 1000), pop: 0 });
+    }
+    return null;
   };
   NEW_REQ.twin = function (state) {
     if (!PLACES) return null;
@@ -2172,6 +2326,12 @@
   function reqProgress(state, r, groups) {
     if (r.type === 'link') return linkProgress(state, r);
     if (r.type === 'twin') return twinProgress(state, r);
+    if (r.type === 'outing') {
+      var on = outingRides(state, r.spot, r.r, ridesFrom(state, r.city));
+      if (!on) return { done: false, text: 'No stop near ' + (r.place || 'it') + ' yet' };
+      if (on === Infinity) return { done: false, text: 'There is a stop, but no way there from ' + r.town + ' yet' };
+      return { done: on <= 2, text: on === 1 ? 'Direct from ' + r.town : 'Now ' + (on - 1) + (on === 2 ? ' change' : ' changes') + ' from ' + r.town + (on > 2 ? ', needs 1 or none' : '') };
+    }
     if (r.type === 'ferry') {
       var fl = ferryLine(state, r);
       if (!fl) return { done: false, text: 'No ferry of yours on this route yet' };

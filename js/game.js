@@ -388,12 +388,15 @@
   function freshN(r) { var p = TGGoals.reqProgress(state, r); return p.done ? 'done' : p.text.split(' stops')[0] + ' stops'; }
   /* contract markers and event areas */
   var nnCache = {};
+  var legCache = {};
   function drawMarkers() {
     if (!ui.view.markers || !window.TGGoals || !state.goals) return;
     var t = (typeof performance !== 'undefined' ? performance.now() : Date.now()) / 1000;
     state.goals.active.forEach(function (g) {
       if (g.towns) {   // v106: corridor goal, yellow: joined legs solid, the rest dashed
-        var lg = TGGoals.firstOpenLeg ? TGGoals.firstOpenLeg(state, g.towns) : 0;
+        var lc = legCache[g.id], lnow = Date.now();   // v176: worked out at most every 2 s; it went over the whole network on every frame
+        if (!lc || lc.st !== state || lnow - lc.t > 2000) lc = legCache[g.id] = { st: state, t: lnow, n: TGGoals.corridorLegs(state, g.towns) >= g.towns.length - 1 ? g.towns.length - 1 : TGGoals.firstOpenLeg(state, g.towns) };
+        var lg = lc.n;
         ctx.save(); ctx.lineCap = 'round';
         for (var ci = 0; ci < g.towns.length - 1; ci++) {
           var ca = toScreen(g.towns[ci]), cb = toScreen(g.towns[ci + 1]);
@@ -1631,7 +1634,7 @@
       else if (ev.type === 'goalRetired') toast('Goal missed after 90 days: ' + ev.goal.title + '. A new one takes its place.', 4800);
       else if (ev.type === 'event') toast((ev.event.good ? 'Good news: ' : 'Trouble: ') + ev.event.title, 5200);
       else if (ev.type === 'eventEnd') toast('Over: ' + ev.event.title, 3000);
-      else if (ev.type === 'reqNew') { pumpReqNames(); toast('🏛 New request from ' + ev.req.town + ': ' + (ev.req.type === 'link' ? 'a big contract to ' + (ev.req.dbName || 'a city far away') + ', ' + ev.req.km + ' km' : ev.req.type === 'ferry' ? 'a ferry to ' + ev.req.place : ev.req.type === 'stlink' ? 'join ' + ev.req.place + ' and ' + ev.req.toName : ev.req.type === 'feeder' ? 'a local line for ' + ev.req.place : ev.req.type === 'twin' ? 'twin towns with ' + ev.req.place + ', ' + ev.req.km + ' km' : ev.req.type === 'poi' ? ev.req.place + ' needs a stop' : ev.req.type === 'airport' ? 'join it to its airport, ' + ev.req.place : ev.req.type === 'border' ? (ev.req.dbName || 'a town') + ' across the border wants a link' : ev.req.type === 'fresh' ? 'it wants lines of its own' : ev.req.type === 'area' ? 'a neighbourhood wants a stop' : 'a town nearby wants a link') + '. See Goals › Requests.', 5200); }
+      else if (ev.type === 'reqNew') { pumpReqNames(); toast('🏛 New request from ' + ev.req.town + ': ' + (ev.req.type === 'link' ? 'a big contract to ' + (ev.req.dbName || 'a city far away') + ', ' + ev.req.km + ' km' : ev.req.type === 'ferry' ? 'a ferry to ' + ev.req.place : ev.req.type === 'stlink' ? 'join ' + ev.req.place + ' and ' + ev.req.toName : ev.req.type === 'feeder' ? 'a local line for ' + ev.req.place : ev.req.type === 'twin' ? 'twin towns with ' + ev.req.place + ', ' + ev.req.km + ' km' : ev.req.type === 'outing' ? 'an easy day out at ' + ev.req.place : ev.req.type === 'poi' ? ev.req.place + ' needs a stop' : ev.req.type === 'airport' ? 'join it to its airport, ' + ev.req.place : ev.req.type === 'border' ? (ev.req.dbName || 'a town') + ' across the border wants a link' : ev.req.type === 'fresh' ? 'it wants lines of its own' : ev.req.type === 'area' ? 'a neighbourhood wants a stop' : 'a town nearby wants a link') + '. See Goals › Requests.', 5200); }
       else if (ev.type === 'jNew') toast('🧭 A new journey: ' + ev.jour.cities.map(function (c) { return c.n; }).join(' → ') + '. See Goals › Requests.', 6000);
       else if (ev.type === 'jStep') toast('🧭 Journey: you reached ' + ev.city.n + '! +' + fmt(ev.jour.stepReward) + '. Next: ' + ev.jour.cities[ev.jour.cities.indexOf(ev.city) + 1].n + '.', 6000);
       else if (ev.type === 'jDone') toast('🧭 Journey complete: ' + ev.jour.cities.map(function (c) { return c.n; }).join(' → ') + '! +' + fmt(ev.jour.reward), 7000);
@@ -2627,6 +2630,7 @@
     if (r.type === 'feeder') return 'A local line for ' + pl;
     if (r.type === 'twin') return 'Twin towns: ' + esc(r.town) + ' ↔ ' + pl;
     if (r.type === 'poi') return 'A stop for ' + pl;
+    if (r.type === 'outing') return '🎟 Day out: ' + esc(r.town) + ' → ' + pl;
     if (r.type === 'airport') return 'Join ' + esc(r.town) + ' to its airport';
     if (r.type === 'border') return 'Across the border: ' + pl + ' → ' + esc(r.town);
     if (r.type === 'fresh') return pl + ' wants a network';
@@ -2642,6 +2646,7 @@
     if (r.type === 'feeder') return 'Only long-distance lines stop at ' + pl + ', so few people can get there. Put a local line on it: bus, tram, light rail, metro, commuter rail or ferry (a stop a short walk away counts).';
     if (r.type === 'twin') return esc(r.town) + ' and ' + pl + ' (' + flagOf(r.ccB) + ', ' + num(r.km) + ' km away) want to be twin towns. Join them ' + (r.ground ? '<b>on the ground</b> (trains, coaches, buses, ferries; no flights)' : '<b>any way</b>, flights included') + '; changes fine. Any of your stops in ' + pl + ' joined to ' + esc(r.town) + '\'s network counts. Both towns\' moods +15.';
     if (r.type === 'poi') return pl + ', ' + esc(r.town) + '\'s ' + ((window.TGGoals && TGGoals.POI_KINDS[r.lmKind]) || 'landmark') + ' ' + r.km + ' km from its nearest stop, has no stop. Put a stop within 500 m of it, joined to ' + esc(r.town) + '\'s network.';
+    if (r.type === 'outing') return 'People in ' + esc(r.town) + ' want an easy day out at ' + pl + ', a ' + ({ zoo: 'zoo', themepark: 'theme park', museum: 'museum' }[r.lmKind] || 'sight') + ' ' + r.km + ' km away. Get them there with <b>one change at most</b> and no flights: a stop within 500 m of it, on a line from ' + esc(r.town) + ' or one change from it (a short walk between stops counts as a change).';
     if (r.type === 'airport') return pl + (r.code ? ' (' + esc(r.code) + ')' : '') + ', ' + r.km + ' km from ' + esc(r.town) + ', has flights but no way to get there on the ground. Join it to ' + esc(r.town) + '\'s network with trains, buses, trams or coaches (changes fine, flights don\'t count).';
     if (r.type === 'border') return pl + ' (' + flagOf(r.ccB) + ' ' + num(r.pop) + ' people, ' + r.km + ' km away over the border) wants a link to ' + esc(r.town) + '. Put a stop within ' + rDist(r) + ' of the marker, joined to ' + esc(r.town) + '\'s network.';
     if (r.type === 'fresh') return pl + ' (' + num(r.pop) + ' people, ' + r.km + ' km from your nearest stop) has none of your lines yet. Open lines with at least ' + r.need + ' stops within ' + Math.round(r.r / 1000) + ' km of the centre. It doesn\'t need to join anything else.';
@@ -2690,7 +2695,7 @@
     if (!list.length) return '';
     var icon = { done: '✅', missed: '❌', declined: '➖', withdrawn: '↩️' };
     var h = '<div class="muted small" style="margin-top:8px"><b>Past requests</b></div><div class="reqhist">' + list.slice(0, max).map(function (r) {
-      var what = r.type === 'ferry' ? '⛴ ' + esc(r.fromName || r.town) + ' → ' + esc(r.place || '') : r.type === 'stlink' ? esc(r.place || 'A station') + ' ↔ ' + esc(r.toName || '') : r.type === 'feeder' ? 'A local line for ' + esc(r.place || 'a station') : r.type === 'twin' ? esc(r.town) + ' ↔ ' + esc(r.place || '') + ' <span class="muted small">(twin towns)</span>' : r.type === 'poi' ? 'A stop for ' + esc(r.place || 'a landmark') : r.type === 'airport' ? esc(r.town) + ' ↔ its airport ' + esc(r.place || '') : r.type === 'border' ? esc(r.place || r.dbName || 'A town') + ' → ' + esc(r.town) + ' <span class="muted small">(across the border)</span>' : r.type === 'fresh' ? 'A network for ' + esc(r.town) : r.type === 'link' ? esc(r.town) + ' ↔ ' + esc(r.place || r.dbName || 'a city') + ' <span class="muted small">(' + r.km + ' km, ' + (r.ground ? 'ground' : 'any way') + ')</span>' : r.type === 'area' ? 'A stop for ' + esc(r.place || r.dbName || 'a neighbourhood') : esc(r.place || r.dbName || 'A town nearby') + ' → ' + esc(r.town);
+      var what = r.type === 'ferry' ? '⛴ ' + esc(r.fromName || r.town) + ' → ' + esc(r.place || '') : r.type === 'stlink' ? esc(r.place || 'A station') + ' ↔ ' + esc(r.toName || '') : r.type === 'feeder' ? 'A local line for ' + esc(r.place || 'a station') : r.type === 'twin' ? esc(r.town) + ' ↔ ' + esc(r.place || '') + ' <span class="muted small">(twin towns)</span>' : r.type === 'outing' ? '🎟 ' + esc(r.town) + ' → ' + esc(r.place || 'a day out') : r.type === 'poi' ? 'A stop for ' + esc(r.place || 'a landmark') : r.type === 'airport' ? esc(r.town) + ' ↔ its airport ' + esc(r.place || '') : r.type === 'border' ? esc(r.place || r.dbName || 'A town') + ' → ' + esc(r.town) + ' <span class="muted small">(across the border)</span>' : r.type === 'fresh' ? 'A network for ' + esc(r.town) : r.type === 'link' ? esc(r.town) + ' ↔ ' + esc(r.place || r.dbName || 'a city') + ' <span class="muted small">(' + r.km + ' km, ' + (r.ground ? 'ground' : 'any way') + ')</span>' : r.type === 'area' ? 'A stop for ' + esc(r.place || r.dbName || 'a neighbourhood') : esc(r.place || r.dbName || 'A town nearby') + ' → ' + esc(r.town);
       return '<div class="reqrow"><span>' + icon[r.result] + '</span><span class="cname"><b>' + what + '</b><span class="muted small">' + flagOf(r.cc) + ' ' + esc(r.town) + ' · ' + (r.result === 'done' ? 'connected' : r.result) + (r.day === null ? ' before this list existed' : ' on day ' + r.day + (r.start === null || r.start === undefined ? '' : ' (asked day ' + r.start + ')')) + '</span></span>' + (r.result === 'done' ? '<span class="pos small">+' + fmt(r.reward) + '</span>' : '') + '</div>';
     }).join('') + '</div>';
     if (more && list.length > max) h += '<a href="#" class="small" data-act="reqhistall">Show all ' + list.length + '</a>';
