@@ -752,9 +752,24 @@
     ctx.setLineDash([4, 3]); ctx.lineWidth = 3; ctx.strokeStyle = L.color; ctx.stroke(); ctx.setLineDash([]);
   }
 
+  /* v187: the walking links as they are now. The day's numbers bring them once a day (stats.walk); after a change they are worked out here at once, so a
+     new stop does not look unconnected until the day ends. Riders and money still wait for the end of the day. */
+  var walkRev = 0, walkAt = 0, walkC = { st: null, stats: null, rev: -1, list: [] };
+  function walksNow() {
+    if (walkC.st === state && walkC.stats === state.stats && walkC.rev === walkRev) return walkC.list;
+    if (walkC.st === state && performance.now() - walkAt < 250) return walkC.list;   // the new stop is painted first, its links a moment later
+    var wl = (state.stats && state.stats.walk) || [];
+    if (calc.stale || calc.busy) {
+      var f = window.TGGoals ? TGGoals.fx(state) : null, off = (f && f.strike) || {};
+      wl = S.walkLinks(state, null, state.lines.filter(function (L) { return L.stations.length >= 2 && !off[L.id]; }));
+    }
+    walkC = { st: state, stats: state.stats, rev: walkRev, list: wl };
+    return wl;
+  }
   function drawWalks() {   // v67: dotted white links between stops close enough to walk between
-    var wl = state.stats && state.stats.walk;
-    if (!wl || !wl.length || V.s < 0.5) return;
+    if (V.s < 0.5) return;
+    var wl = walksNow();
+    if (!wl.length) return;
     var sMap = S.stationMap(state), vis = shownStations();
     ctx.save(); ctx.setLineDash([2, 4]); ctx.lineWidth = 2.5; ctx.lineCap = 'round'; ctx.strokeStyle = 'rgba(255,255,255,0.75)';
     wl.forEach(function (w) {
@@ -1668,7 +1683,7 @@
     quickLayout(L); pace.last = 0;   // paint the very next frame
     if (!trackLater) trackLater = setTimeout(flushTrack, 120);
     clearTimeout(layLater); layLater = setTimeout(function () { layLater = 0; relayout(); }, 400);
-    updateHud(); renderSheet(); renderBanner(); scheduleSave(); calc.stale = true;
+    updateHud(); renderSheet(); renderBanner(); scheduleSave(); calc.stale = true; walkRev++; walkAt = performance.now();
   }
   function goalsSoon() {   // v182: a finished request or goal is still noticed right after building, not only when the day ends
     clearTimeout(goalSoon); var st = state;
@@ -1681,7 +1696,7 @@
     undoTrack();
     relayout();
     updateAutoNames();
-    calc.stale = true;   // v182: counted when the day ends
+    calc.stale = true; walkRev++;   // v182: counted when the day ends
     if (!ui.editing) goalsSoon();   // while a line is being built the goals wait until it is done (Done comes here too)
     updateHud(); renderSheet(); renderBanner(); scheduleSave();
   }
@@ -3113,7 +3128,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
         return '<button type="button" class="btn small" data-act="rmfromline" data-id="' + L.id + '"' + (can ? '' : ' disabled title="A line needs two stops"') + '>Remove from ' + lineName(L) + '</button>';
       }).join('') + '</div>';
     }
-    var walks = ((state.stats && state.stats.walk) || []).filter(function (w) { return w.a === s.id || w.b === s.id; });
+    var walks = walksNow().filter(function (w) { return w.a === s.id || w.b === s.id; });
     if (walks.length) {
       var sm2 = S.stationMap(state);
       h += '<p class="muted small">Walking interchange: ' + walks.map(function (w) {
