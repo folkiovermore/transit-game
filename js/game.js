@@ -450,10 +450,13 @@
     ((state.req && state.req.active) || []).forEach(function (r) {   // v93: city requests, purple
       // v96: second circle on the asking town's nearest stop (what to connect to), its other stops dotted, and a dashed link between the two
       var tStops = [], tBest = null, tbd = Infinity;
-      var nc = nnCache[r.id], now0 = Date.now(), nn, fresh = nc && now0 - nc.t < 2000 && nc.st === state;
+      var nc = nnCache[r.id], now0 = Date.now(), nn, og = '', fresh = nc && now0 - nc.t < 2000 && nc.st === state;
       if (fresh) { tStops = nc.stops; tBest = nc.near; } else { if (!onLineIds) findOnLine(); state.stations.forEach(function (s0) { if (s0.town === r.town && (s0.cc || '') === (r.cc || '') && onLineIds[s0.id]) { tStops.push(s0); var d0 = Math.hypot(s0.x - r.spot.x, s0.y - r.spot.y); if (d0 < tbd) { tbd = d0; tBest = s0; } } }); }
-      if (fresh) nn = nc.nn;   // v114: worked out at most every 2 s, not every frame
-      else { nn = TGGoals.reqNearest ? TGGoals.reqNearest(state, r, reqGroups || (reqGroups = TGGoals.netGroups(state))) : null; nnCache[r.id] = { t: now0, nn: nn, st: state, stops: tStops, near: tBest }; }   // v102: nearest stop joined to the town's network, not only stops named after the town
+      if (fresh) { nn = nc.nn; og = nc.og; }   // v114: worked out at most every 2 s, not every frame
+      else { nn = TGGoals.reqNearest ? TGGoals.reqNearest(state, r, reqGroups || (reqGroups = TGGoals.netGroups(state))) : null; 
+        // v186: a day trip counts changes, so its marker says how many there are now ("network (nearest: X)" read as if X was good enough)
+        if (r.type === 'outing') { if (nc && nc.st === state && nc.og !== undefined && nc.sig === state.lines.length + '|' + state.stations.length && now0 - nc.ot < 15000) { og = nc.og; var ot0 = nc.ot; } else { var op = TGGoals.reqProgress(state, r); og = op.text.indexOf('change') >= 0 ? op.text : ''; ot0 = now0; } }
+        nnCache[r.id] = { og: og, ot: ot0, sig: state.lines.length + '|' + state.stations.length, t: now0, nn: nn, st: state, stops: tStops, near: tBest }; }   // v102: nearest stop joined to the town's network, not only stops named after the town
       if (nn) tBest = nn.stop;
       if (r.type === 'feeder' || r.type === 'fresh') tBest = null;   // v106: nothing to join to: the marker is the whole request
       if (tBest) {
@@ -465,7 +468,7 @@
         var qr = 20 + 2 * Math.sin(t * 2.5);
         ctx.strokeStyle = '#B07CFF'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(q.x, q.y, qr, 0, 6.283); ctx.stroke();
         ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'center';
-        var tl = r.type === 'ferry' ? '⛴ ferry from: ' + tBest.name : r.type === 'stlink' ? '🏛 join to: ' + tBest.name : '🏛 ' + r.town + ' network (nearest: ' + tBest.name + ')';
+        var tl = r.type === 'ferry' ? '⛴ ferry from: ' + tBest.name : r.type === 'stlink' ? '🏛 join to: ' + tBest.name : og ? '🏛 ' + tBest.name + ': ' + og.charAt(0).toLowerCase() + og.slice(1) : '🏛 ' + r.town + ' network (nearest: ' + tBest.name + ')';
         ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(20,21,23,0.85)'; ctx.strokeText(tl, q.x, q.y + qr + 15); ctx.fillStyle = '#CDB2FF'; ctx.fillText(tl, q.x, q.y + qr + 15);
         ctx.textAlign = 'left';
       }
