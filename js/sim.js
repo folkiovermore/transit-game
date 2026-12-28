@@ -52,7 +52,7 @@
     if (idx === cur) return { ok: false, msg: 'Already using that type' };
     var cost = tierSwitchCost(line, idx);
     if (cost > 0 && state.balance < cost) return { ok: false, msg: 'Need ' + fmtMoney(cost) };
-    state.balance -= cost; line.tier = idx;
+    state.balance -= cost; line.tier = idx; delete line.hold;
     return { ok: true, cost: cost };
   }
   function tierSwitchCost(line, idx) {
@@ -396,7 +396,7 @@
     var C = netCache && netCache.sig === sig && state.day >= netCache.day && state.day - netCache.day < FULL_EVERY && netCache.demand > 0 ? netCache : null;
     if (C) {
       walks = C.walks; homeSt = C.homeSt; potential = C.potential; routes = C.routes; flows = C.flows; served = C.served; cov = C.cov; dk = fx.demand / C.demand;
-      if (C.day !== state.day && C.reachPop > 0) { var rp = 0; for (var ri = 0; ri < NB; ri++) if (served[ri]) rp += state.blocks[ri].pop; dk *= rp / C.reachPop; }   // and the homes near stops grow
+      if (C.day !== state.day && C.reachPop > 0) { var rp = 0; for (var ri = 0; ri < NB; ri++) if (served[ri]) rp += state.blocks[ri].pop; C.gk = rp / C.reachPop; dk *= C.gk; }   // and the homes near stops grow
       potential *= dk;
     }
     else {
@@ -631,7 +631,7 @@
     });
 
     var reachPop = 0; for (var rq = 0; rq < NB; rq++) if (served[rq]) reachPop += state.blocks[rq].pop;
-    netCache = { sig: sig, day: state.day, demand: fx.demand, reachPop: reachPop, walks: walks, homeSt: homeSt, potential: potential, routes: routes, flows: flows, served: served, cov: cov };
+    netCache = { sig: sig, day: state.day, demand: fx.demand, reachPop: reachPop, gk: 1, walks: walks, homeSt: homeSt, potential: potential, routes: routes, flows: flows, served: served, cov: cov };
     }   // end of the part that v123 reuses
     var ratio = new Map();
     flows.forEach(function (f, k) {
@@ -704,6 +704,62 @@
     stats.walk = walks;
     stats._day = state.day; stats._nb = state.blocks.length; stats._nl = state.lines.length;
     return stats;
+  }
+
+  /* v188: Fix line. The best vehicle type and number for one line, over a normal year: demands = the seasons' demand, without events. It uses the
+     routes of the last calculation, which do not depend on vehicles, so for every type and number the riders and money come out as the
+     daily calculation would give them. Of the choices that earn money in every season it takes the one that is best for the whole network (riders of
+     this line pay on other lines too), with the price of the vehicles spread over PAYBACK days. If nothing earns, the one that loses least. */
+  var PAYBACK = 240;
+  function planLine(state, lineId, demands) {
+    var fx = getFx(state), sMap = stationMap(state), L = lineById(state, lineId);
+    if (!L || L.stations.length < 2 || !(L.vehicles > 0)) return { why: 'none' };
+    if (fx.strike[L.id]) return { why: 'strike' };
+    var lines = state.lines.filter(function (l) { return l.stations.length >= 2 && !fx.strike[l.id]; });
+    if (!netCache || netCache.day !== state.day && !(state.day > netCache.day && state.day - netCache.day < FULL_EVERY) || netCache.sig !== netSig(state, fx, lines, sMap)) computeNetwork(state);
+    var C = netCache, m = MODES[L.mode], capOf = {}, byId = {};
+    lines.forEach(function (l) { byId[l.id] = l; capOf[l.id] = peakCapacity(state, l, sMap); });
+    var sh = sharedWithParent(state, L), rt = roundTripHours(state, L, sMap);
+    var fixed = Math.max(0, lineLenM(state, L, sMap) / 1000 - sh.km) * m.maintKmDay + Math.max(0, L.stations.length - sh.stops) * (m.platDay || BAL.platformDay);
+    var mine = C.routes.filter(function (r) { return r.edges.some(function (e) { return e.lid === L.id; }); });
+    /* per season: riders and money of each route grow with this line's places up to T, where another line or the demand is the limit */
+    var W = demands.map(function (dem) {
+      var d = dem / C.demand * C.gk, rows = mine.map(function (r) {
+        var f = 1, pf = 0, km = 0, own = 0;
+        r.edges.forEach(function (e) {
+          var peak = Math.max(e.fl[0], e.fl[1]) * d * BAL.peakShare, w = e.km * (MODES[byId[e.lid].mode].fareMult || 1);
+          km += w;
+          if (e.lid === L.id) { own += w; if (peak > pf) pf = peak; } else { var c = capOf[e.lid]; f = Math.min(f, c > 0 ? c / peak : 1 / 99); }
+        });
+        var all = r.trips * d * 2 * (BAL.fareBase + BAL.fareKm * km);
+        return { t: f * pf, f: f, pf: pf, all: all, own: all * own / km };
+      }).sort(function (a, b) { return a.t - b.t; });
+      var n = rows.length, A = new Float64Array(n + 1), B = new Float64Array(n + 1), AO = new Float64Array(n + 1), BO = new Float64Array(n + 1), pk = 0;
+      for (var i = 0; i < n; i++) { A[i + 1] = A[i] + rows[i].all * rows[i].f; AO[i + 1] = AO[i] + rows[i].own * rows[i].f; if (rows[i].pf > pk) pk = rows[i].pf; }
+      for (i = n - 1; i >= 0; i--) { B[i] = B[i + 1] + rows[i].all / rows[i].pf; BO[i] = BO[i + 1] + rows[i].own / rows[i].pf; }
+      return { peak: pk, at: function (cap) {
+        var lo = 0, hi = n; while (lo < hi) { var mid = (lo + hi) >> 1; if (rows[mid].t <= cap) lo = mid + 1; else hi = mid; }
+        return { own: AO[lo] + BO[lo] * cap, all: A[lo] + B[lo] * cap };
+      } };
+    });
+    var T = TIERS[L.mode], cur = L.tier === undefined ? baseTier(L.mode) : L.tier, v = L.vehicles, old = vehPrice(L);
+    function look(tier, n) {
+      var tl = { mode: L.mode, tier: tier, vehicles: n }, cap = n * vehCap(tl) * BAL.peakHours / rt, cost = n * vehDay(tl) + fixed, p = vehPrice(tl);
+      var o = { tier: tier, n: n, cost: cost, p: [], net: 0, avg: 0, load: 0 };
+      W.forEach(function (w) { var r = w.at(cap); o.p.push(r.own - cost); o.avg += (r.own - cost) / W.length; o.net += (r.all - cost) / W.length; o.load = Math.max(o.load, w.peak / cap); });
+      o.min = Math.min.apply(null, o.p);
+      o.price = tier === cur ? (n > v ? (n - v) * p : (n - v) * p * 0.5) : n * p - v * old * 0.5;   // sold at half price, as everywhere
+      return o;
+    }
+    var now = look(cur, v), good = null, least = null;
+    for (var ti = 0; ti < (T ? T.length : 1); ti++) for (var k = 1; k <= BAL.maxVehicles; k++) {
+      var o = look(T ? ti : cur, k);
+      if (o.price > 0 && o.price > state.balance) continue;
+      o.score = o.net - o.price / PAYBACK;
+      if (o.min >= o.cost * 0.01 && (!good || o.score > good.score)) good = o;
+      if (!least || o.avg - o.price / PAYBACK > least.avg - least.price / PAYBACK) least = o;
+    }
+    return { now: now, best: good || least, earns: !!good, others: now.net - now.avg };
   }
 
   /* ---------- growth and the daily tick ---------- */
@@ -1077,6 +1133,7 @@
   function setVehicles(state, lineId, delta) {
     var line = lineById(state, lineId), m = line && MODES[line.mode];
     if (!line || line.stations.length < 2) return { ok: false, msg: 'Add at least two stops first' };
+    delete line.hold;   // v188: chosen by the player from now on, not by Fix line
     if (delta > 0) {
       if (line.vehicles >= BAL.maxVehicles) return { ok: false, msg: 'Maximum of ' + BAL.maxVehicles + ' vehicles reached' };
       var vp = vehPrice(line);
@@ -1361,7 +1418,7 @@
     addStation: addStation, removeStation: removeStation, startLine: startLine, addStopToLine: addStopToLine,
     undoLastStop: undoLastStop, insertStopInLine: insertStopInLine, removeStopFromLine: removeStopFromLine, setVehicles: setVehicles, setVehicleCount: setVehicleCount, deleteLine: deleteLine, reverseLine: reverseLine,
     toggleFlip: toggleFlip, lineById: lineById, stationMap: stationMap, edgeLenPx: edgeLenPx, edgeLenFor: edgeLenFor,
-    TIERS: TIERS, tierOf: tierOf, baseTier: baseTier, vehCap: vehCap, vehPrice: vehPrice, vehDay: vehDay, setTier: setTier, tierSwitchCost: tierSwitchCost,
+    planLine: planLine, TIERS: TIERS, tierOf: tierOf, baseTier: baseTier, vehCap: vehCap, vehPrice: vehPrice, vehDay: vehDay, setTier: setTier, tierSwitchCost: tierSwitchCost,
     createBranch: createBranch, popFloor: popFloor, POPFLOOR: POPFLOOR, samplePassenger: samplePassenger, networkTimes: networkTimes, sharedWithParent: sharedWithParent, fixLineColor: fixLineColor, isLoop: isLoop, stopCount: stopCount, openLoop: openLoop, walkLinks: walkLinks,
     lineLenPx: lineLenPx, roundTripHours: roundTripHours, peakCapacity: peakCapacity, stopCost: stopCost,
     fmtMoney: fmtMoney, reachList: reachList, nearestReach: nearestReach, setHooks: function (h) { HOOKS = h || {}; }, getFx: getFx

@@ -1619,6 +1619,7 @@
   }
   function onCalc(ev) {
     var d = ev.data;
+    if (d.plan) { var pc = planCb; if (pc && pc.id === d.plan) { planCb = null; pc.f(d.res); } return; }   // v188
     if (d.seq !== calc.seq) return;
     clearTimeout(calc.timer); calc.busy = false;
     if (d.sum !== undefined) sumCheck(d.seq, d.sum);
@@ -2931,7 +2932,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
     var P = { rows: [], n: 0, cost: 0, day: 0, capped: [] }, st = state.stats, f = window.TGGoals ? TGGoals.fx(state) : { cap: {} };
     if (!st || !st.lines) return P;
     state.lines.forEach(function (L) {
-      if ((only && L.id !== only) || L.stations.length < 2 || !(L.vehicles > 0)) return;
+      if ((only ? L.id !== only : L.hold) || L.stations.length < 2 || !(L.vehicles > 0)) return;   // v188: hold = set by Fix line, where more vehicles would lose money
       var load = ((st.lines[L.id] || {}).load || 0) * (f.cap[L.id] || 1);
       if (load <= 1) return;
       var want = Math.ceil(L.vehicles * load / CROWD_TO - 1e-9), add = Math.min(BAL.maxVehicles, want) - L.vehicles;
@@ -2966,6 +2967,49 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
         if (n) { toast('Bought ' + num(n) + ' vehicle' + (n > 1 ? 's' : '') + ' for ' + fmt(bal - state.balance) + (broke ? '. The money ran out before the rest' : '') + '. Undo takes it all back.', 5000); afterChange(); }
         else toast('Not enough money for a vehicle', 3000);
       }, true);
+  }
+  /* v188: Fix line: the vehicle type and number with which a losing line earns money in every season (S.planLine). It is worked out in the background
+     worker, which has the routes. The line then has hold: the Fix crowding button for all lines leaves it alone, because the extra vehicles would make it lose
+     money again. Changing its vehicles by hand ends that. */
+  var planCb = null, planSeq = 0;
+  function askPlan(L, f) {
+    var id = ++planSeq, dem = TGGoals.seasonDemands, slim = {};
+    if (!calc.ok) { f(S.planLine(state, L.id, dem)); return; }
+    Object.keys(state).forEach(function (k) { if (!CALC_SKIP[k]) slim[k] = state[k]; });
+    planCb = { id: id, f: f };
+    setTimeout(function () { if (planCb && planCb.id === id) { planCb = null; f(null); } }, 25000);
+    try { calc.w.postMessage({ plan: id, line: L.id, demands: dem, state: slim }); } catch (e) { planCb = null; f(null); }
+  }
+  function fixLine(id) {
+    var L = S.lineById(state, id), st0 = state; if (!L) return;
+    if (calc.stale) requestStats();
+    if (calc.busy || calc.again || calc.growing) { toast('Working out the latest numbers first…', 2500); calc.cbs.push(function () { if (state === st0) setTimeout(function () { if (state === st0) fixLine(id); }, 50); }); return; }
+    var was = L.vehicles + ':' + L.tier;
+    askPlan(L, function (P) {
+      L = S.lineById(state, id);
+      if (state !== st0 || !L || L.vehicles + ':' + L.tier !== was) return;
+      if (!P || P.why) { toast(P && P.why === 'strike' ? 'This line is on strike: it earns again when the strike is over' : 'That did not work out, please try again', 4000); return; }
+      var a = P.now, b = P.best, D = TGGoals.seasonDemands, nm = lineName(L), ty = function (o) { return o.n + ' × ' + esc(S.tierOf({ mode: L.mode, tier: o.tier }).name); };
+      if (a.min >= 0) { toast(nm + ' is fine: it only loses money because of an event, and earns about ' + fmt(a.avg) + ' a day in a normal year', 6000); return; }
+      var others = P.others > 1000 ? '<p class="muted small">Its riders also pay about ' + fmt(P.others) + ' a day on your other lines.</p>' : '';
+      if (!b || (b.n === a.n && b.tier === a.tier) || (!P.earns && b.avg - a.avg < Math.abs(a.avg) * 0.2)) {
+        ask('<b>' + nm + ' can\'t earn money yet</b><p>No vehicle type or number helps: it has too few riders for what it costs to run (now about ' + fmt(a.avg) + ' a day). More stops or connections could bring more.</p>' + others, 'OK', 'Close', function () { /* nothing to do */ }, true);
+        var nb = document.querySelector('.askbg:last-child [data-a="no"]'); if (nb) nb.remove();   // only OK here
+        return;
+      }
+      var W = D.indexOf(Math.min.apply(null, D)), N = D.indexOf(1);
+      var row = function (n, o) { return '<tr><td>' + n + '</td><td>' + ty(o) + '</td><td>' + profitHtml(o.p[N]) + '</td><td>' + profitHtml(o.p[W]) + '</td></tr>'; };
+      ask('<b>' + (P.earns ? 'Fix ' + nm + '?' : nm + ' can\'t earn money yet, but it can lose less') + '</b>' +
+        '<table class="fixt"><tr><th></th><th>Vehicles</th><th>Profit / day</th><th>In winter</th></tr>' + row('Now', a) + row('After', b) + '</table>' +
+        '<p>' + (b.price > 0 ? 'Costs <b>' + fmt(b.price) + '</b>.' : b.price < 0 ? 'You get <b>' + fmt(-b.price) + '</b> back.' : '') + (b.load > 1.005 ? ' It will be up to ' + Math.round(b.load * 100) + '% full: more vehicles would lose money, so the Fix crowding button for all lines will leave it alone.' : '') + '</p>' + others,
+        P.earns ? 'Fix it' : 'Lose less', 'Cancel', function () {
+          var q = S.lineById(state, id);
+          if (state !== st0 || !q || q.vehicles + ':' + q.tier !== was) { toast('The line has changed meanwhile, please try again', 3000); return; }
+          if (b.price > 0 && state.balance < b.price) { toast('Need ' + fmt(b.price), 3000); return; }
+          state.balance -= b.price; q.vehicles = b.n; if (S.TIERS[q.mode]) q.tier = b.tier; q.hold = 1;
+          toast(nm + ' now has ' + ty(b) + '. Undo takes it back.', 5000); afterChange(); renderSheet();
+        }, true);
+    });
   }
   function lineRows() {
     var sMap = S.stationMap(state);
@@ -3091,7 +3135,9 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
       '<button type="button" class="round" data-act="vminus" aria-label="Sell a vehicle">−</button><input id="vehInput" class="vinput" type="number" inputmode="numeric" min="1" max="' + S.BAL.maxVehicles + '" value="' + L.vehicles + '" aria-label="Number of vehicles">' +
       '<button type="button" class="round primary" data-act="vplus" aria-label="Buy a vehicle">+</button></div>';
     var cp1 = crowdPlan(L.id);
-    if (cp1.rows.length) h += '<div class="btnrow"><button type="button" class="btn" data-act="fixcrowd1">Fix crowding: buy ' + num(cp1.n) + ' for ' + fmt(cp1.cost) + '</button></div>';
+    if (L.hold && cp1.rows.length) h += '<p class="muted small">Set by Fix line: a few people are left behind, but more vehicles would lose money.</p>';
+    else if (cp1.rows.length) h += '<div class="btnrow"><button type="button" class="btn" data-act="fixcrowd1">Fix crowding: buy ' + num(cp1.n) + ' for ' + fmt(cp1.cost) + '</button></div>';
+    if (ls.profit < 0 && L.stations.length >= 2 && L.vehicles > 0 && !ls.strike && !(L.hold && calc.stale)) h += '<div class="btnrow"><button type="button" class="btn" data-act="fixline">Fix line: stop it losing money</button></div>';   // v188
     if (cp1.capped.length) h += '<p class="muted small">Too full even with ' + BAL.maxVehicles + ' vehicles: choose a bigger vehicle type with Change type.</p>';
     if (ui.pickingColor) {
       h += '<div class="swatches"><span class="muted small">Line colour</span><div class="swrow">' + PALETTE.map(function (c) {
@@ -3302,6 +3348,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
       case 'posterdark': { var pd0 = id === 1; if (pd0 !== PO.dark) { PO.dark = pd0; if (PO.url && !PO.busy) posterMake(); else { if (PO.busy) { posterStop(); posterMake(); } else renderSheet(); } } break; }
       case 'postersave': posterSave(); break;
       case 'fixcrowd': fixCrowding(); break;
+      case 'fixline': fixLine(ui.selLine); break;
       case 'fixcrowd1': fixCrowding(ui.selLine); break;
       case 'vplus': res = S.setVehicles(state, ui.selLine, 1); if (!res.ok) toast(res.msg); afterChange(); break;
       case 'vminus': res = S.setVehicles(state, ui.selLine, -1); if (!res.ok) toast(res.msg); afterChange(); break;

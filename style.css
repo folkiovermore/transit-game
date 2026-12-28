@@ -242,3 +242,6 @@ input.search { width: 100%; box-sizing: border-box; margin-top: 10px; padding: 1
 .fld select { width: 100%; height: 42px; border-radius: 10px; border: 1px solid var(--line); background: #2a2c2f; color: inherit; padding: 0 8px; font: inherit; }
 .citylist > .cityrow { content-visibility: auto; contain-intrinsic-size: auto 54px; }   /* v168: rows of long lists are only laid out when scrolled to */
 .lineList > .linecard { content-visibility: auto; contain-intrinsic-size: auto 122px; }
+.fixt { width: 100%; margin-top: 10px; border-collapse: collapse; font-size: 13px; }   /* v188: Fix line, now and after */
+.fixt th, .fixt td { text-align: left; padding: 4px 6px 4px 0; vertical-align: top; }
+.fixt th { color: var(--muted); font-weight: 500; }

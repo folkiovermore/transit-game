@@ -8,6 +8,11 @@ importScripts('sim.js', 'goals.js');
 var kept = [], keptServed = null;
 self.onmessage = function (ev) {
   var d = ev.data, st = d.state, a = d.all || d.add;
+  if (d.plan) {   // v188: Fix line, on the homes and jobs kept here
+    st.blocks = kept;
+    try { self.postMessage({ plan: d.plan, res: TGSim.planLine(st, d.line, d.demands) }); } catch (e) { self.postMessage({ plan: d.plan, error: String((e && e.message) || e) }); }
+    return;
+  }
   if (d.all) { kept = []; keptServed = null; }
   for (var i = 0; i < a.length; i += 6) {
     kept.push({ x: a[i], y: a[i + 1], pop: a[i + 2], jobs: a[i + 3], cap: a[i + 4] === a[i + 4] ? a[i + 4] : undefined, jcap: a[i + 5] === a[i + 5] ? a[i + 5] : undefined });
