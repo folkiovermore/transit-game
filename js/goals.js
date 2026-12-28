@@ -1749,7 +1749,10 @@
       if (P.d) return;
       var r = 25000 / (9.5546 * Math.cos(P.la * Math.PI / 180)), cx = Math.floor(P.x / CELL), cy = Math.floor(P.y / CELL), span = Math.ceil(r / CELL);
       for (var i = cx - span; i <= cx + span && !P.sat; i++) for (var j = cy - span; j <= cy + span && !P.sat; j++) {
-        (grid[i + ',' + j] || []).forEach(function (Q) { if (Q !== P && Q.p >= P.p * 3 && Math.hypot(Q.x - P.x, Q.y - P.y) < r) P.sat = 1; });
+        (grid[i + ',' + j] || []).forEach(function (Q) { if (Q === P || Q.p <= P.p) return;
+          var dq = Math.hypot(Q.x - P.x, Q.y - P.y);
+          if (Q.p >= P.p * 3 && dq < r) P.sat = 1;
+          if (Q.cc === P.cc && dq < r * 0.4 && (!P.main || Q.p > P.main.p)) P.main = Q; });   // v189: grown together with a bigger city within 10 km in the same country (Zapopan and Guadalajara): a journey uses that one
       }
     });
   }
@@ -2231,7 +2234,7 @@
       for (var step = 0; step < want; step++) {
         var cur = chain[chain.length - 1], ms = S.mScale(state, cur.y), pad = 300000 / ms, cand = [];
         PLACES.forEach(function (P) {
-          if (P.d || P.sat || P.p < 60000 || Math.abs(P.x - cur.x) > pad || Math.abs(P.y - cur.y) > pad) return;
+          if (P.d || P.sat || P.main || P.p < 60000 || Math.abs(P.x - cur.x) > pad || Math.abs(P.y - cur.y) > pad) return;
           var d = distM(state, cur, P); if (d < 60000 || d > 300000) return;
           if (chain.some(function (c) { return sameName(c.n, P.n) || distM(state, c, P) < 50000; })) return;
           var hd = Math.atan2(P.y - cur.y, P.x - cur.x);
@@ -2272,6 +2275,10 @@
   }
   function checkJourney(state) {
     var R = ensureReq(state), out = [], J = R.jour;
+    if (J && PLACES) for (var ci = J.step + 1; ci < J.cities.length; ci++) {   // v189: a journey from before: cities not reached yet become the main city too
+      var jc = J.cities[ci], jp = (PLACE_BY_NAME[normName(jc.n)] || []).filter(function (P) { return P.main && P.cc === jc.cc && Math.abs(P.x - jc.x) < 5 && Math.abs(P.y - jc.y) < 5; })[0];
+      if (jp && !J.cities.some(function (c) { return sameName(c.n, jp.main.n); })) J.cities[ci] = { n: jp.main.n, cc: jp.main.cc, x: jp.main.x, y: jp.main.y, p: jp.main.p };
+    }
     if (J) {
       while (J.step < J.cities.length - 1 && journeyStep(state, J, J.step).done) {
         J.done.push(state.day); J.step++;
