@@ -437,6 +437,11 @@
       ctx.setLineDash([]);
       JR.cities.forEach(function (c, i) {
         var q = toScreen(c), done = i <= JR.step, next = i === JR.step + 1, rr = next ? 9 + 2 * Math.sin(t * 2.5) : 6;
+        var jr = done ? 0 : 5000 / S.mScale(state, c.y) * V.s;   // v191: where a stop counts (journeyStep: within 5 km), strongest for the next city
+        if (jr > rr + 4 && q.x + jr > 0 && q.x - jr < V.w && q.y + jr > 0 && q.y - jr < V.h) {
+          ctx.strokeStyle = next ? '#FFCB0D' : 'rgba(255,203,13,0.5)'; ctx.fillStyle = next ? 'rgba(255,203,13,0.10)' : 'rgba(255,203,13,0.04)'; ctx.lineWidth = next ? 2.5 : 1.5; ctx.setLineDash([8, 6]);
+          ctx.beginPath(); ctx.arc(q.x, q.y, jr, 0, 6.283); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
+        }
         ctx.fillStyle = done ? '#FFCB0D' : 'rgba(20,21,23,0.9)'; ctx.strokeStyle = '#FFCB0D'; ctx.lineWidth = 2.5;
         ctx.beginPath(); ctx.arc(q.x, q.y, rr, 0, 6.283); ctx.fill(); ctx.stroke();
         if (done || next || V.s > 0.02) {
@@ -2771,7 +2776,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
           var st = i <= J.step ? '✅' : i === J.step + 1 ? '➡️' : '⬜';
           return '<span class="jstep' + (i === J.step + 1 ? ' on' : '') + '">' + st + ' ' + flagOf(c.cc) + ' ' + esc(c.n) + (i > 0 && J.done[i - 1] !== undefined ? ' <span class="muted small">day ' + J.done[i - 1] + '</span>' : '') + '</span>';
         }).join('<span class="muted"> → </span>') + '</div>' +
-        '<span class="muted">Join each city to the one before it on the ground: trains, coaches, buses or ferries, changes fine, no flights. A stop within 5 km of the next city counts. No deadline.</span>' +
+        '<span class="muted">Join each city to the one before it on the ground: trains, coaches, buses or ferries, changes fine, no flights. A stop within 5 km of the next city counts: anywhere in the gold circle on the map. No deadline.</span>' +
         '<span class="lrow muted small"><span>Next: ' + esc(J.cities[J.step + 1].n) + ' · ' + esc(p.text) + '</span></span>' +
         '<span class="lrow"><button type="button" class="btn small" data-act="jshow">Show on map</button><span class="grow"></span><button type="button" class="btn small" data-act="jabandon">Give up</button></span></div>';
     }
