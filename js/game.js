@@ -4121,6 +4121,19 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
     layer.on('tileunload', function (e) { var id = e.tile.dimId; if (dimJobs[id]) { delete dimJobs[id]; dimWorker.postMessage({ id: id, drop: true }); } });
     return layer;
   }
+  /* v190: a map picture that did not arrive is asked for again, a little later each time, as long as it is still on the map. Before, one failure
+     (a busy server, a short break in the connection) left a black square until the map was moved away and back. */
+  var TILE_WAIT = [2, 6, 15, 40];
+  function retryTile(layer, img, coords, dim, n) {
+    if (n >= TILE_WAIT.length) return;
+    setTimeout(function () {
+      if (!img.isConnected || layer !== tileLayer) return;
+      img.onload = function () { img.onload = img.onerror = null; if (img.isConnected) { tilesLoaded = true; L.DomUtil.addClass(img, 'leaflet-tile-loaded'); } };
+      img.onerror = function () { img.onload = img.onerror = null; retryTile(layer, img, coords, dim, n + 1); };
+      if (dim) img.style.filter = dimNow();
+      img.src = L.Util.template(layer._url, { x: coords.x, y: coords.y, z: coords.z });
+    }, TILE_WAIT[n] * 1000 * (0.8 + Math.random() * 0.4));   // not all at the same moment
+  }
   function setTiles() {
     if (tileLayer) map.removeLayer(tileLayer);
     var key = getTileKey();
@@ -4130,7 +4143,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
       : (canDim() ? dimLayer : L.tileLayer)('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' });
     tileLayer.addTo(map);
     tileLayer.on('tileload', function () { tilesLoaded = true; });
-    tileLayer.on('tileerror', function () { tileErrors++; if (key && tileErrors === 6 && !tilesLoaded) toast('Map tiles are not loading. Check the map key.', 6000); });
+    tileLayer.on('tileerror', function (e) { retryTile(this, e.tile, e.coords, !key && !!dimWorker, 0); tileErrors++; if (key && tileErrors === 6 && !tilesLoaded) toast('Map tiles are not loading. Check the map key.', 6000); });
   }
 
   function init() {

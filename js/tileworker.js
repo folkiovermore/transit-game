@@ -5,6 +5,7 @@ self.onmessage = function (e) {
   var m = e.data;
   if (m.drop) { if (going[m.id]) { going[m.id].abort(); delete going[m.id]; } return; }
   var stop = going[m.id] = new AbortController();
+  setTimeout(function () { if (going[m.id] === stop) stop.abort(); }, 20000);   // v190: one that hangs counts as failed, so it is asked for again
   fetch(m.url, { mode: 'cors', credentials: 'omit', signal: stop.signal }).then(function (r) {
     if (!r.ok) throw new Error('tile ' + r.status);
     return r.blob();
