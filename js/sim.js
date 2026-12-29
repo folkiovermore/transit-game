@@ -52,7 +52,7 @@
     if (idx === cur) return { ok: false, msg: 'Already using that type' };
     var cost = tierSwitchCost(line, idx);
     if (cost > 0 && state.balance < cost) return { ok: false, msg: 'Need ' + fmtMoney(cost) };
-    state.balance -= cost; line.tier = idx; delete line.hold;
+    state.balance -= cost; line.tier = idx; delete line.hold; delete line.hl;
     return { ok: true, cost: cost };
   }
   function tierSwitchCost(line, idx) {
@@ -1133,7 +1133,7 @@
   function setVehicles(state, lineId, delta) {
     var line = lineById(state, lineId), m = line && MODES[line.mode];
     if (!line || line.stations.length < 2) return { ok: false, msg: 'Add at least two stops first' };
-    delete line.hold;   // v188: chosen by the player from now on, not by Fix line
+    delete line.hold; delete line.hl;   // v188: chosen by the player from now on, not by Fix line
     if (delta > 0) {
       if (line.vehicles >= BAL.maxVehicles) return { ok: false, msg: 'Maximum of ' + BAL.maxVehicles + ' vehicles reached' };
       var vp = vehPrice(line);

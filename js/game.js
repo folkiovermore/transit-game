@@ -2957,11 +2957,19 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
      which leaves room for the summer's 6% more riders. The load is worked out from everyone who wants to ride, not only those who fit,
      so vehicles x load / target is the number needed. A line with fewer places for a few days (an event) is planned on its normal ones. */
   var CROWD_TO = 0.9;
+  /* v193: a line set by Fix line is left alone only while its numbers still hold: when clearly more people want to ride than then (a new connection, a town that
+     grew) and a full vehicle earns more than it costs, it is an ordinary crowded line again. hl = how full it was planned to be (older saves: 1.2). */
+  function held(L) {
+    if (!L.hold) return false;
+    var ls = state.stats && state.stats.lines && state.stats.lines[L.id], f = window.TGGoals ? TGGoals.fx(state) : { cap: {} };
+    if (!ls || !(L.vehicles > 0)) return true;
+    return (ls.load || 0) * (f.cap[L.id] || 1) <= Math.max(1, L.hl || 1.2) * 1.2 || (ls.revenue || 0) / L.vehicles <= S.vehDay(L) * 1.1;
+  }
   function crowdPlan(only) {
     var P = { rows: [], n: 0, cost: 0, day: 0, capped: [] }, st = state.stats, f = window.TGGoals ? TGGoals.fx(state) : { cap: {} };
     if (!st || !st.lines) return P;
     state.lines.forEach(function (L) {
-      if ((only ? L.id !== only : L.hold) || L.stations.length < 2 || !(L.vehicles > 0)) return;   // v188: hold = set by Fix line, where more vehicles would lose money
+      if ((only ? L.id !== only : held(L)) || L.stations.length < 2 || !(L.vehicles > 0)) return;   // v188: hold = set by Fix line, where more vehicles would lose money
       var load = ((st.lines[L.id] || {}).load || 0) * (f.cap[L.id] || 1);
       if (load <= 1) return;
       var want = Math.ceil(L.vehicles * load / CROWD_TO - 1e-9), add = Math.min(BAL.maxVehicles, want) - L.vehicles;
@@ -3035,7 +3043,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
           var q = S.lineById(state, id);
           if (state !== st0 || !q || q.vehicles + ':' + q.tier !== was) { toast('The line has changed meanwhile, please try again', 3000); return; }
           if (b.price > 0 && state.balance < b.price) { toast('Need ' + fmt(b.price), 3000); return; }
-          state.balance -= b.price; q.vehicles = b.n; if (S.TIERS[q.mode]) q.tier = b.tier; q.hold = 1;
+          state.balance -= b.price; q.vehicles = b.n; if (S.TIERS[q.mode]) q.tier = b.tier; q.hold = 1; q.hl = Math.round(b.load * 100) / 100;
           toast(nm + ' now has ' + ty(b) + '. Undo takes it back.', 5000); afterChange(); renderSheet();
         }, true);
     });
@@ -3164,7 +3172,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
       '<button type="button" class="round" data-act="vminus" aria-label="Sell a vehicle">−</button><input id="vehInput" class="vinput" type="number" inputmode="numeric" min="1" max="' + S.BAL.maxVehicles + '" value="' + L.vehicles + '" aria-label="Number of vehicles">' +
       '<button type="button" class="round primary" data-act="vplus" aria-label="Buy a vehicle">+</button></div>';
     var cp1 = crowdPlan(L.id);
-    if (L.hold && cp1.rows.length) h += '<p class="muted small">Set by Fix line: a few people are left behind, but more vehicles would lose money.</p>';
+    if (cp1.rows.length && held(L)) h += '<p class="muted small">Set by Fix line: a few people are left behind, but more vehicles would lose money.</p>';
     else if (cp1.rows.length) h += '<div class="btnrow"><button type="button" class="btn" data-act="fixcrowd1">Fix crowding: buy ' + num(cp1.n) + ' for ' + fmt(cp1.cost) + '</button></div>';
     if (ls.profit < 0 && L.stations.length >= 2 && L.vehicles > 0 && !ls.strike && !(L.hold && calc.stale)) h += '<div class="btnrow"><button type="button" class="btn" data-act="fixline">Fix line: stop it losing money</button></div>';   // v188
     if (cp1.capped.length) h += '<p class="muted small">Too full even with ' + BAL.maxVehicles + ' vehicles: choose a bigger vehicle type with Change type.</p>';
