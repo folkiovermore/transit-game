@@ -390,10 +390,31 @@
   /* contract markers and event areas */
   var nnCache = {};
   var legCache = {};
+  function drawTour(g, top) {   // v192: world tour: shows in order, green when played or ready, red when missed, with the concert day
+    var lc = legCache[g.id], now = Date.now();
+    if (!lc || lc.st !== state || now - lc.t > 2000) lc = legCache[g.id] = { st: state, t: now, v: TGGoals.tourView(state, g) };
+    var P = g.towns.map(toScreen), next = -1;
+    g.towns.forEach(function (T, i) { if (next < 0 && T.res === undefined) next = i; });
+    ctx.save(); ctx.lineCap = 'round';
+    if (!top) for (var i = 1; i < P.length; i++) {
+      var ok = g.towns[i].res === 1 || (g.towns[i].res === undefined && lc.v[i].ok);
+      ctx.strokeStyle = g.towns[i].res === 0 ? 'rgba(255,107,107,0.4)' : 'rgba(255,203,13,' + (ok ? 0.85 : 0.45) + ')'; ctx.lineWidth = ok ? 3.5 : 2.5; ctx.setLineDash(ok ? [] : [6, 8]);
+      ctx.beginPath(); ctx.moveTo(P[i - 1].x, P[i - 1].y); ctx.lineTo(P[i].x, P[i].y); ctx.stroke();
+    }
+    ctx.setLineDash([]); ctx.textAlign = 'center';
+    if (top) g.towns.forEach(function (T, i) {
+      var q = P[i], c = T.res === 0 ? '#FF6B6B' : T.res === 1 || lc.v[i].ok ? '#6FD08C' : '#FFCB0D', t = (i + 1) + '. ' + T.n + (T.res === 1 ? ' ✓' : T.res === 0 ? ' ✗' : ' · day ' + T.day);
+      ctx.beginPath(); ctx.arc(q.x, q.y, i === next ? 9 : 7, 0, 6.283); ctx.fillStyle = 'rgba(20,21,23,0.9)'; ctx.fill(); ctx.strokeStyle = c; ctx.lineWidth = i === next ? 3.5 : 2.5; ctx.stroke();
+      ctx.font = (i === next ? '700 13px' : '600 12px') + ' system-ui, sans-serif'; ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(20,21,23,0.85)';
+      ctx.strokeText(t, q.x, q.y - 14); ctx.fillStyle = c; ctx.fillText(t, q.x, q.y - 14);
+    });
+    ctx.restore(); ctx.textAlign = 'left';
+  }
   function drawMarkers() {
     if (!ui.view.markers || !window.TGGoals || !state.goals) return;
     var t = (typeof performance !== 'undefined' ? performance.now() : Date.now()) / 1000;
     state.goals.active.forEach(function (g) {
+      if (g.key === 'tour') { drawTour(g, false); return; }
       if (g.towns) {   // v106: corridor goal, yellow: joined legs solid, the rest dashed
         var lc = legCache[g.id], lnow = Date.now();   // v176: worked out at most every 2 s; it went over the whole network on every frame
         if (!lc || lc.st !== state || lnow - lc.t > 2000) lc = legCache[g.id] = { st: state, t: lnow, n: TGGoals.corridorLegs(state, g.towns) >= g.towns.length - 1 ? g.towns.length - 1 : TGGoals.firstOpenLeg(state, g.towns) };
@@ -415,12 +436,12 @@
         return;
       }
       if (!g.spot) return;
-      var p = toScreen(g.spot), r = Math.max(10, (g.key === 'spot' ? (TGGoals.SPOT_M || 1000) : (TGGoals.LM_M || 500)) / S.mScale(state, g.spot.y) * V.s), pulse = 1 + 0.08 * Math.sin(t * 3);
+      var p = toScreen(g.spot), r = Math.max(10, (g.r || (g.key === 'spot' ? (TGGoals.SPOT_M || 1000) : (TGGoals.LM_M || 500))) / S.mScale(state, g.spot.y) * V.s), pulse = 1 + 0.08 * Math.sin(t * 3);
       ctx.strokeStyle = '#FFCB0D'; ctx.fillStyle = 'rgba(255,203,13,0.12)'; ctx.lineWidth = 2.5; ctx.setLineDash([8, 6]);
       ctx.beginPath(); ctx.arc(p.x, p.y, r * pulse, 0, 6.283); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
       ctx.fillStyle = '#FFCB0D'; ctx.beginPath(); ctx.arc(p.x, p.y, 5, 0, 6.283); ctx.fill();
       ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#FFCB0D';
-      ctx.fillText('Goal', p.x, p.y - r * pulse - 6);
+      ctx.fillText(g.wn || 'Goal', p.x, p.y - r * pulse - 6);
     });
     var onLineIds = null;
     function findOnLine() { onLineIds = {}; state.lines.forEach(function (L) { if (L.stations.length >= 2) L.stations.forEach(function (id) { onLineIds[id] = 1; }); }); }   // v177: with the town's stops at most every 2 s, not every frame
@@ -955,6 +976,7 @@
       layer('landmarks', drawLandmarks);
       layer('walks', drawWalks);
       layer('stations', drawStations);
+      layer('tour', function () { if (state.goals) state.goals.active.forEach(function (g) { if (g.key === 'tour') drawTour(g, true); }); });   // v192: concert names above the stops, the legs under the lines
       layer('trip', drawTrip);
     });
     OX = 0;
@@ -1722,7 +1744,8 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
       if (ev.type === 'unlock') toast(MODES[ev.mode].name + ' unlocked!', 4200);
       else if (ev.type === 'over') showOver();
       else if (ev.type === 'goal') toast('Goal done: ' + ev.goal.title + '. +' + fmt(ev.goal.reward), 5200);
-      else if (ev.type === 'goalExpired') toast('Contract ran out: ' + ev.goal.title, 4200);
+      else if (ev.type === 'tourShow') toast(ev.ok ? '🎸 Sold out in ' + ev.city + '!' + (ev.next ? ' Next show: ' + ev.next.n + ', day ' + ev.next.day + '.' : '') : 'The band could not reach ' + ev.city + ', so that show is off.' + (ev.next ? ' Next: ' + ev.next.n + ', day ' + ev.next.day + '.' : ''), 5200);
+      else if (ev.type === 'goalExpired') toast((ev.goal.key === 'tour' ? 'The tour is over, no shows played: ' : 'Contract ran out: ') + ev.goal.title, 4200);
       else if (ev.type === 'goalRetired') toast('Goal missed after 90 days: ' + ev.goal.title + '. A new one takes its place.', 4800);
       else if (ev.type === 'event') toast((ev.event.good ? 'Good news: ' : 'Trouble: ') + ev.event.title, 5200);
       else if (ev.type === 'eventEnd') toast('Over: ' + ev.event.title, 3000);
@@ -1916,8 +1939,9 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
     var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     pts.forEach(function (p) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); });
     var a = map.unproject(L.point(centerPx.x + x0, centerPx.y + y0), Z), b = map.unproject(L.point(centerPx.x + x1, centerPx.y + y1), Z);
-    var sh = $('sheet'), hb = padBottom && sh ? Math.min(sh.offsetHeight, V.h * 0.6) : 0;
-    map.fitBounds(L.latLngBounds(a, b), { paddingTopLeft: [40, 150], paddingBottomRight: [40, 40 + hb], maxZoom: 16, animate: true });
+    var sh = $('sheet'), sr = padBottom && sh && sh.offsetHeight ? sh.getBoundingClientRect() : null, side = sr && sr.left > V.w * 0.4;   // v192: on a wide screen the panel is at the right: leave room there, not at the bottom (it zoomed out to the whole world)
+    var hb = sr && !side ? Math.min(sh.offsetHeight, V.h * 0.6) : 0;
+    map.fitBounds(L.latLngBounds(a, b), side ? { paddingTopLeft: [60, 100], paddingBottomRight: [40 + V.w - sr.left, 120], maxZoom: 16, animate: true } : { paddingTopLeft: [40, 150], paddingBottomRight: [40, 40 + hb], maxZoom: 16, animate: true });
   }
   function drawTrip() {
     var T = ui.trip; if (!T || ui.sheet !== 'trip') return;
@@ -3253,6 +3277,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
       case 'gotospot': {
         var gg = state.goals && state.goals.active.filter(function (q) { return q.id === id; })[0];
         if (gg && gg.towns) { fitGame(gg.towns, true); break; }   // v106: corridor
+        if (gg && gg.spot && gg.r > 2000) { var gw = gg.r / S.mScale(state, gg.spot.y); ui.sheet = 'none'; renderSheet(); renderDock(); fitGame([{ x: gg.spot.x - gw, y: gg.spot.y - gw }, { x: gg.spot.x + gw, y: gg.spot.y + gw }], false); break; }   // v192: the whole circle
         if (gg && gg.spot) { map.setView(map.unproject(L.point(centerPx.x + gg.spot.x, centerPx.y + gg.spot.y), Z), Math.max(map.getZoom(), 14), { animate: true }); ui.sheet = 'none'; renderSheet(); renderDock(); }
         break;
       }

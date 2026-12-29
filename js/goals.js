@@ -53,7 +53,7 @@
   var LM_M = 500;                                    // v137: a landmark counts with a stop within 500 m (was 400 m)
   var TOWN_M = 2500, AREA_M = 800;                    // v137: town and border-town requests 2.5 km (was 1 km), neighbourhoods 800 m (was 500 m)
   var SPOT_M = 1000;                                  // v103: "Serve the marked busy area" counts a stop within 1 km (was 400 m)
-  var LONG_GOALS = { corridor: 1, capitals: 1, capitalsair: 1, roundworld: 1, busyair: 1, islandair: 1, national: 1, olympic: 1, borders: 1, metrocities: 1, famous: 1, regions: 1 };   // 180 days before they are retired
+  var LONG_GOALS = { corridor: 1, capitals: 1, capitalsair: 1, roundworld: 1, busyair: 1, islandair: 1, national: 1, olympic: 1, borders: 1, metrocities: 1, famous: 1, regions: 1, wonder: 1, conthop: 1 };   // 180 days before they are retired
   var RETIRE_DAYS = 90;
   function goalDays(g) { return LONG_GOALS[g.key] ? 2 * RETIRE_DAYS : RETIRE_DAYS; }   // v125: how long a goal without a deadline stays                               // v102: a goal without a deadline that is still open after this many days makes way for a new one
   function niceRound(v) {                             // 2 significant digits
@@ -317,6 +317,7 @@
     var G = state.goals;
     // v117: the 6 goals retired in Monika's game before v116 kept no record; put them in the missed list once (titles and days from her
     // day-1289 to day-1494 saves: a goal is retired on the day it turns 90 days old; the first two on loading v102 on day 1289)
+    if (!G.v192) { G.v192 = 1; if (G.recent) G.recent = G.recent.filter(function (k) { return k !== 'famous'; }); }   // v192: 11 new famous routes, so that goal may come back at once
     if (!G.rbf) {
       G.rbf = 1;
       var past = [['Airline: 120,000 riders a day on one route', 1289], ['Save up €29715.8M', 1289], ['A star line: €82.5M a day', 1381], ['28 walking interchanges', 1417], ['Run lines in 7 separate places', 1471], ['Serve 530 landmarks', 1478]];
@@ -521,11 +522,134 @@
     ['Amber Road', 'the ancient trade route from the Baltic to the Danube', 'Gdańsk:PL|Bydgoszcz:PL|Konin:PL|Kalisz:PL|Wrocław:PL|Kłodzko:PL|Brno:CZ|Vienna:AT'],
     ['Route 66', 'the Mother Road across America', 'Chicago:US|St. Louis:US|Tulsa:US|Oklahoma City:US|Amarillo:US|Albuquerque:US|Flagstaff:US|Los Angeles:US'],
     ['California Zephyr', 'the train over the Rockies and the Sierra Nevada', 'Chicago:US|Omaha:US|Denver:US|Salt Lake City:US|Reno:US|Oakland:US'],
-    ['Acela', 'the fast line of the American east coast', 'Boston:US|New York City:US|Philadelphia:US|Baltimore:US|Washington, D.C.:US']
+    ['Acela', 'the fast line of the American east coast', 'Boston:US|New York City:US|Philadelphia:US|Baltimore:US|Washington, D.C.:US'],
+    // v192: a place that is not in data/cities.json carries its own coordinates (name:country:latitude:longitude)
+    ['Trans-Siberian', 'the longest railway line in the world, from Moscow to the Pacific', 'Moscow:RU|Perm:RU|Yekaterinburg:RU|Omsk:RU|Novosibirsk:RU|Krasnoyarsk:RU|Irkutsk:RU|Ulan-Ude:RU|Chita:RU|Khabarovsk:RU|Vladivostok:RU'],
+    ['Tokaido Shinkansen', 'the first high-speed line in the world', 'Tokyo:JP|Yokohama:JP|Nagoya:JP|Kyoto:JP|Osaka:JP'],
+    ['Coast Starlight', 'the train along the west coast of America', 'Seattle:US|Portland:US:45.523:-122.676|Sacramento:US|Oakland:US|San Jose:US|Santa Barbara:US|Los Angeles:US'],
+    ['Silk Road', 'the caravans across China, along the Hexi Corridor and round the desert', 'Xi\'an:CN:34.258:108.929|Lanzhou:CN|Zhangye:CN|Jiayuguan:CN|Dunhuang:CN:40.142:94.662|Turpan:CN|Kashgar:CN'],
+    ['The Ghan', 'the train through the middle of Australia', 'Adelaide:AU|Alice Springs:AU|Katherine:AU:-14.465:132.264|Darwin:AU'],
+    ['Indian Pacific', 'the train from one ocean to the other', 'Sydney:AU|Broken Hill:AU|Adelaide:AU|Kalgoorlie:AU:-30.749:121.466|Perth:AU'],
+    ['The Canadian', 'the train across Canada', 'Toronto:CA|Winnipeg:CA|Saskatoon:CA|Edmonton:CA|Kamloops:CA|Vancouver:CA'],
+    ['Blue Train', 'the luxury train of South Africa', 'Pretoria:ZA|Kimberley:ZA|Cape Town:ZA'],
+    ['Al Boraq', 'the first high-speed train in Africa', 'Tangier:MA|Kenitra:MA|Rabat:MA|Casablanca:MA'],
+    ['Eastern & Oriental Express', 'the 1993 luxury train down the Malay Peninsula', 'Bangkok:TH|Butterworth:MY|Kuala Lumpur:MY|Singapore:SG'],
+    ['Reunification Express', 'the railway that joins the north and south of Vietnam', 'Hanoi:VN|Vinh:VN|Huế:VN|Da Nang:VN|Nha Trang:VN|Ho Chi Minh City:VN']
   ];
   function famousTowns(F) {   // null when one of the cities is not in the list of places
-    var out = F[2].split('|').map(function (x) { var a = x.split(':'), P = placeOf(a[0], a[1]); return P ? { n: a[0] === 'Köln' ? 'Cologne' : P.n, x: P.x, y: P.y, r: CITY_M } : null; });
+    var out = F[2].split('|').map(function (x) { var a = x.split(':'), P = a[3] ? (PROJECT ? PROJECT(+a[2], +a[3]) : null) : placeOf(a[0], a[1]); if (P && a[3]) P = { n: a[0], x: P.x, y: P.y }; return P ? { n: a[0] === 'Köln' ? 'Cologne' : P.n, x: P.x, y: P.y, r: CITY_M } : null; });
     return out.every(Boolean) ? out : null;
+  }
+  /* ---------- v192: world tour, wonders of the world, continent hopper ---------- */
+  /* Wonders: [name, country, latitude, longitude, the real way there]. Each was looked up in OpenStreetMap (Dec 2026): a public stop lies within a
+     few km. A stop within 25 km counts (Monika's wish). Uluru and Mount Rushmore were left out: only a resort shuttle and a heritage railway near them. */
+  var WONDER_M = 25000, WONDER_FAR = 100000;
+  var WONDERS = [
+    ['Taj Mahal', 'IN', 27.1751, 78.0421, 'Agra Metro, line 1 to Taj Mahal or Taj East Gate'],
+    ['Machu Picchu', 'PE', -13.1631, -72.5450, 'the bus from Aguas Calientes up to the gate; trains from Cusco end in Aguas Calientes'],
+    ['Pyramids of Giza', 'EG', 29.9773, 31.1325, 'a bus from Cairo, or from the metro at Giza'],
+    ['Petra', 'JO', 30.3222, 35.4517, 'the JETT coach from Amman'],
+    ['Angkor Wat', 'KH', 13.4125, 103.8670, 'a coach to Siem Reap, the town next to it'],
+    ['Great Wall of China', 'CN', 40.3540, 116.0060, 'bus 877 from Beijing to Badaling'],
+    ['Colosseum', 'IT', 41.8902, 12.4922, 'Rome metro, line B'],
+    ['Chichén Itzá', 'MX', 20.6843, -88.5678, 'the ADO coach from Mérida or Cancún'],
+    ['Christ the Redeemer', 'BR', -22.9519, -43.2105, 'the Corcovado train up the mountain'],
+    ['Stonehenge', 'GB', 51.1789, -1.8262, 'a bus from Salisbury'],
+    ['Eiffel Tower', 'FR', 48.8584, 2.2945, 'Paris metro, or a boat on the Seine'],
+    ['Sagrada Família', 'ES', 41.4036, 2.1744, 'Barcelona metro, lines 2 and 5'],
+    ['Acropolis', 'GR', 37.9715, 23.7267, 'Athens metro, to Akropoli'],
+    ['Hagia Sophia', 'TR', 41.0086, 28.9802, 'Istanbul tram T1, to Sultanahmet'],
+    ['Neuschwanstein Castle', 'DE', 47.5576, 10.7498, 'a bus from Füssen station to Hohenschwangau'],
+    ['Mont-Saint-Michel', 'FR', 48.6361, -1.5115, 'the bus to the foot of the mount'],
+    ['Alhambra', 'ES', 37.1761, -3.5881, 'a city bus in Granada'],
+    ['Grand Canyon', 'US', 36.0570, -112.1390, 'the Grand Canyon Railway from Williams'],
+    ['Statue of Liberty', 'US', 40.6892, -74.0445, 'the ferry from New York or New Jersey'],
+    ['Golden Gate Bridge', 'US', 37.8199, -122.4783, 'San Francisco bus 28'],
+    ['Niagara Falls', 'CA', 43.0799, -79.0747, 'a city bus on either side, or bus 40A from Buffalo'],
+    ['Fushimi Inari Shrine', 'JP', 34.9671, 135.7727, 'the JR Nara Line from Kyoto to Inari'],
+    ['Sydney Opera House', 'AU', -33.8568, 151.2153, 'a train or ferry to Circular Quay'],
+    ['Iguazú Falls', 'BR', -25.6953, -54.4367, 'bus 120 from Foz do Iguaçu to the park, then the park bus; or the little train on the Argentine side'],
+    ['Borobudur', 'ID', -7.6079, 110.2038, 'a bus from Yogyakarta to Borobudur terminal'],
+    ['Burj Khalifa', 'AE', 25.1972, 55.2744, 'Dubai Metro, red line'],
+    ['Table Mountain', 'ZA', -33.9484, 18.4030, 'a city bus in Cape Town'],
+    ['Victoria Falls', 'ZW', -17.9243, 25.8572, 'the train from Bulawayo'],
+    ['Pompeii', 'IT', 40.7510, 14.4869, 'the train between Naples and Sorrento, to Pompei Scavi'],
+    ['Leaning Tower of Pisa', 'IT', 43.7230, 10.3966, 'a city bus from Pisa station'],
+    ['Wieliczka Salt Mine', 'PL', 49.9832, 20.0553, 'a bus or train from Kraków'],
+    ['Red Square', 'RU', 55.7539, 37.6208, 'Moscow metro'],
+    ['Forbidden City', 'CN', 39.9163, 116.3972, 'Beijing subway, line 1'],
+    ['Terracotta Army', 'CN', 34.3841, 109.2785, 'bus 613 from Lintong station, near Xi\'an'],
+    ['Giant\'s Causeway', 'GB', 55.2408, -6.5116, 'the bus along the coast'],
+    ['Gornergrat and the Matterhorn', 'CH', 45.9835, 7.7847, 'the mountain railway from Zermatt'],
+    ['Jungfraujoch', 'CH', 46.5475, 7.9853, 'the mountain railway from Kleine Scheidegg'],
+    ['Teotihuacán', 'MX', 19.6925, -98.8438, 'the coach from Mexico City'],
+    ['Milford Sound', 'NZ', -44.6716, 167.9256, 'the InterCity coach from Te Anau or Queenstown'],
+    ['Geirangerfjord', 'NO', 62.1015, 7.2065, 'the ferry from Hellesylt'],
+    ['Ephesus', 'TR', 37.9411, 27.3419, 'the train from İzmir to Selçuk'],
+    ['Hobbiton', 'NZ', -37.8721, 175.6829, 'the InterCity coach from Auckland or Hamilton to Matamata']
+  ];
+  function lonOf(state, q) { var l = state.center.lng + q.x / state.wsz * 360; return ((l + 540) % 360 + 360) % 360 - 180; }
+  /* The continent a stop is on. Countries on two continents are split: Turkey at the Bosphorus and the Dardanelles, Egypt at the Suez Canal, Russia at the Urals;
+     Ceuta and Melilla are in Africa. */
+  var BOSPHORUS = [[40.98, 28.99], [41.028, 29.005], [41.0455, 29.0345], [41.073, 29.05], [41.0915, 29.0615], [41.135, 29.075], [41.165, 29.075], [41.203, 29.111], [41.24, 29.13]];   // latitude, longitude of mid-water, south to north
+  var MARMARA = [[26.15, 40.03], [26.4, 40.17], [26.7, 40.42], [27.5, 40.65], [28.99, 40.9]];   // longitude, latitude, west to east
+  function along(list, v) { if (v <= list[0][0]) return list[0][1]; for (var i = 1; i < list.length; i++) if (v <= list[i][0]) return list[i - 1][1] + (list[i][1] - list[i - 1][1]) * (v - list[i - 1][0]) / (list[i][0] - list[i - 1][0]); return list[list.length - 1][1]; }
+  function contOf(state, q) {
+    var c = CONTINENT[q.cc]; if (!c) return null;
+    if (!/^(TR|EG|RU|ES)$/.test(q.cc) || !state.center || !state.wsz) return c;
+    var la = latOf(state, q), lo = lonOf(state, q);
+    if (q.cc === 'TR') return la >= 40.98 ? (lo < along(BOSPHORUS, la) ? 'Europe' : 'Asia') : (lo < 28.99 && la > along(MARMARA, lo) ? 'Europe' : 'Asia');
+    if (q.cc === 'EG') return lo > 32.55 && la > 27.6 && (la > 29.9 || lo > 32.5 + (29.9 - la) * 0.55) ? 'Asia' : 'Africa';
+    if (q.cc === 'RU') return lo > 60 || lo < 0 ? 'Asia' : 'Europe';
+    return la < 35.95 && lo > -7 ? 'Africa' : 'Europe';
+  }
+  var CONT_PAIRS = [
+    [['Europe', 'Africa'], 'The ferry from Algeciras in Spain to Tangier in Morocco is a real way across.'],
+    [['Europe', 'Asia'], 'In Istanbul the Marmaray train goes under the Bosphorus, and ferries cross it.'],
+    [['Africa', 'Asia'], 'Coaches from Cairo to Sharm el-Sheikh go under the Suez Canal, into the Asian part of Egypt.']
+  ];
+  function contNets(state) {   // continent -> { network: 1 }, ground and water only
+    var ground = netGroups(state, true), per = {};
+    groundStops(state).forEach(function (q) { var c = contOf(state, q), g = c && ground(q.id); if (c && g !== null) (per[c] = per[c] || {})[g] = 1; });
+    return per;
+  }
+  function contsJoined(per, list) { var a = per[list[0]]; return !!a && Object.keys(a).some(function (g) { return list.every(function (c) { return per[c] && per[c][g]; }); }); }
+  function wonderState(state, spot, r) {   // 2: served and joined to somewhere at least 100 km away, 1: a stop but not joined, 0: no stop
+    var any = netGroups(state, false), gs = {}, hit = false, w = r / S.mScale(state, spot.y) * 1.02;
+    var st = groundStops(state);
+    st.forEach(function (q) { if (Math.abs(q.y - spot.y) < w && Math.abs(S.wrapDx(q.x - spot.x, state.wsz)) < w && distM(state, q, spot) <= r) { hit = true; var g = any(q.id); if (g !== null) gs[g] = 1; } });
+    if (!hit) return 0;
+    return groundStops(state, true).some(function (o) { return gs[any(o.s.id)] && distM(state, o.s, spot) >= WONDER_FAR; }) ? 2 : 1;
+  }
+  /* World tour: g.towns = the shows, in order: { n, x, y, day, res } (res: 1 played, 0 missed, not there yet: still to come). A show is played when on its day
+     the city is joined, any way, to the last city where the band played. */
+  var BANDS = ['The Delayed Departures', 'Standing Room Only', 'The Last Tram Home', 'Leaves on the Line', 'The Window Seats', 'Quiet Carriage Riot', 'Lost Property', 'The Ticket Inspectors', 'Signal Failure', 'The Missed Connections'];
+  var NO_TOUR = {}; 'UA RU BY SY LB YE SD SS AF LY SO PS IR IQ KP MM ML BF NE CD CF HT VE ER'.split(' ').forEach(function (k) { NO_TOUR[k] = 1; });   // no concerts in war zones or where you can hardly get to at the moment
+  var TOUR_FIRST = 14, TOUR_GAP = 12, TOUR_N = 6;
+  function cityNets(state, P, any, stops) {   // the networks (flights included) that serve a city
+    var out = {}, w = CAPITAL_AIR_M / S.mScale(state, P.y) * 1.02;
+    stops.forEach(function (o) {
+      var q = o.s; if (Math.abs(q.y - P.y) > w || Math.abs(S.wrapDx(q.x - P.x, state.wsz)) > w) return;
+      if (distM(state, q, P) <= (o.air ? CAPITAL_AIR_M : CITY_M)) { var g = any(q.id); if (g !== null) out[g] = 1; }
+    });
+    return out;
+  }
+  function tourView(state, g) {   // for every show: is it ready as things stand now
+    var any = netGroups(state, false), stops = groundStops(state, true), last = null;
+    return g.towns.map(function (T) {
+      var ns = cityNets(state, T, any, stops), ok = Object.keys(ns).length > 0 && (!last || Object.keys(ns).some(function (k) { return last[k]; }));
+      if (T.res === 1 || (T.res === undefined && ok)) last = ns;   // a missed show is left out: the next city is compared with the one before it
+      return { served: Object.keys(ns).length > 0, ok: ok };
+    });
+  }
+  function tourDay(state, g, out) {   // the shows of today: played or missed. A missed one costs its share of the reward
+    var due = g.towns.filter(function (T) { return T.res === undefined && state.day >= T.day; }); if (!due.length) return;
+    var v = tourView(state, g);
+    g.towns.forEach(function (T, i) { if (due.indexOf(T) >= 0) { T.res = v[i].ok ? 1 : 0; out.push({ type: 'tourShow', goal: g, city: T.n, ok: !!T.res, next: g.towns[i + 1] || null }); } });
+    if (g.towns.every(function (T) { return T.res !== undefined; })) {
+      var n = g.towns.filter(function (T) { return T.res; }).length;
+      if (n && n < g.towns.length) { g.reward = round5k(g.reward * n / g.towns.length); g.title += ' (' + n + ' of ' + g.towns.length + ' shows)'; }
+    }
   }
   /* v176: airports with flights and no ground stop within 3 km, each with the real city it most likely serves */
   function lonelyAirports(state, m) {
@@ -957,11 +1081,65 @@
       FAMOUS.forEach(function (F) {
         var T = famousTowns(F); if (!T) return;
         var n = T.filter(function (P) { var w = P.r / S.mScale(state, P.y) * 1.02; return st.some(function (q) { return Math.abs(q.x - P.x) < w && Math.abs(q.y - P.y) < w && distM(state, q, P) <= P.r; }); }).length;
-        if (n && corridorLegs(state, T, ground, st) < T.length - 1) c.push({ F: F, T: T, w: n * n / T.length });
+        // v192: a route with no ground stop yet counts too when one of its cities has an airport of yours (Japan by air: the Shinkansen)
+        var fly = !n && T.some(function (P) { return cityReached(state, m, P); });
+        if ((n || fly) && corridorLegs(state, T, ground, st) < T.length - 1) c.push({ F: F, T: T, w: n ? n * n / T.length : 0.3 });
       });
       if (!c.length) return null;
       var k = pickWeighted(state, c, function (q) { return q.w; });
       return { kind: 'build', title: 'Famous route: ' + k.F[0], desc: 'Follow ' + k.F[1] + ': join ' + k.T.map(function (P) { return P.n; }).join(' → ') + ' on the ground (trains, coaches, buses, ferries; any lines, changes fine; no flights). A stop within ' + CITY_M / 1000 + ' km of each centre counts.', towns: k.T, target: k.T.length - 1, reward: round5k(base * (2 + k.T.length * 0.4)) };
+    },
+    // ---------- v192 ----------
+    tour: function (state, m, base) {   // a band plays 6 big cities: each has to be joined to the one before by its concert day
+      if (!PLACES || !m.lines) return null;
+      var stops = groundStops(state, true), cells = {}, reps = [], have = [], reachable = [];
+      stops.forEach(function (o) { var k = Math.floor(o.s.x / 4000) + ',' + Math.floor(o.s.y / 4000); if (cells[k]) cells[k].push(o); else { cells[k] = [o]; reps.push(o.s); } });   // one stop stands for its square of the map: going over every stop for every city took 0.4 s
+      PLACES.forEach(function (P) {
+        if (P.p < 300000 || P.d || P.sat || NO_TOUR[P.cc]) return;
+        var cx = Math.floor(P.x / 4000), cy = Math.floor(P.y / 4000), w = CAPITAL_AIR_M / S.mScale(state, P.y), n = Math.ceil(w / 4000);
+        for (var i = cx - n; i <= cx + n; i++) for (var j = cy - n; j <= cy + n; j++) if (cells[i + ',' + j] && cells[i + ',' + j].some(function (o) { return distM(state, o.s, P) <= (o.air ? CAPITAL_AIR_M : CITY_M); })) { have.push(P); return; }
+        w = 500000 / S.mScale(state, P.y);   // new cities not far from something you have
+        if (reps.some(function (q) { return Math.abs(q.y - P.y) < w && Math.abs(q.x - P.x) < w && distM(state, q, P) <= 500000; })) reachable.push(P);
+      });
+      if (have.length < 2 || !reachable.length) return null;
+      for (var t = 0; t < 12; t++) {
+        var T = [pickWeighted(state, have, function (P) { return Math.sqrt(P.p); })], fresh = 0;
+        while (T.length < TOUR_N) {
+          var A = T[T.length - 1], want = T.length % 2 === 1, near = function (P) { if (T.indexOf(P) >= 0) return false; var d = distM(state, A, P); return d >= 150000 && d <= 1500000 && T.every(function (q) { return distM(state, q, P) >= 100000; }); };
+          var c = (want ? reachable : have).filter(near), isNew = want; if (!c.length) { c = (want ? have : reachable).filter(near); isNew = !want; }
+          if (!c.length) break;
+          T.push(pickWeighted(state, c, function (P) { return Math.sqrt(P.p); })); if (isNew) fresh++;
+        }
+        if (T.length < TOUR_N || !fresh || fresh > 4) continue;
+        var g = { kind: 'build', title: '🎸 World tour: ' + pick(state, BANDS), towns: T.map(function (P, i) { return { n: P.n === 'Köln' ? 'Cologne' : P.n, x: P.x, y: P.y, day: state.day + TOUR_FIRST + i * TOUR_GAP }; }), target: TOUR_N, reward: round5k(base * (3 + fresh * 0.7)) };
+        g.desc = 'The band plays ' + g.towns.map(function (P) { return P.n; }).join(' → ') + '. By each concert day, have that city joined to the one before it, any way you like (flights and changes fine): a stop within 10 km of the centre, or an airport within 25 km. If you miss a show, the tour goes on without it, and every show played pays its share.';
+        g.days = TOUR_FIRST + (TOUR_N - 1) * TOUR_GAP;
+        return g;
+      }
+      return null;
+    },
+    wonder: function (state, m, base) {   // one of the world's great sights, with a real way to get there
+      if (!PROJECT || !m.lines) return null;
+      var st = groundStops(state, true), c = [];
+      WONDERS.forEach(function (W) {
+        var q = PROJECT(W[2], W[3]), sp = { x: q.x, y: q.y }, r = WONDER_M, d = Infinity;
+        st.forEach(function (o) { var e = distM(state, o.s, sp); if (e < d) d = e; });
+        if (d <= r && wonderState(state, sp, r) === 2) return;
+        c.push({ W: W, sp: sp, r: r, w: 1 / (500 + d / 1000) });   // nearer ones first, but the far ones do come up
+      });
+      if (!c.length) return null;
+      var k = pickWeighted(state, c, function (q) { return q.w; });
+      return { kind: 'build', title: '🗿 Wonders of the world: ' + k.W[0], desc: 'Bring people to ' + (/^(Taj|Pyramids|Great Wall|Colosseum|Eiffel|Acropolis|Alhambra|Grand|Statue|Golden|Leaning|Forbidden|Terracotta|Wieliczka|Giant)/.test(k.W[0]) ? 'the ' : '') + k.W[0] + ': a stop within ' + k.r / 1000 + ' km of it on a ground line, joined to a place at least 100 km away (flights and changes fine).', spot: k.sp, r: k.r, how: k.W[4], wn: k.W[0], target: 1, reward: round5k(base * 2.5) };
+    },
+    conthop: function (state, m, base) {   // two continents in one network without flying
+      if (!m.lines) return null;
+      var per = contNets(state), c = CONT_PAIRS.filter(function (p) { return (per[p[0][0]] || per[p[0][1]]) && !contsJoined(per, p[0]); });
+      if (c.length) {
+        var k = pickWeighted(state, c, function (p) { return per[p[0][0]] && per[p[0][1]] ? 3 : 1; });
+        return { kind: 'build', title: '🌍 Continent hopper: ' + k[0].join(' and '), desc: 'Join ' + k[0].join(' and ') + ' in one network without flying (trains, coaches, buses, ferries; changes fine). One stop on each side is enough.', conts: k[0], how: k[1], target: 1, reward: round5k(base * 3) };
+      }
+      var all = ['Europe', 'Africa', 'Asia']; if (!per.Europe || contsJoined(per, all)) return null;
+      return { kind: 'build', title: '🌍 Continent hopper: three continents', desc: 'Join Europe, Africa and Asia in one network without flying (trains, coaches, buses, ferries; changes fine).', conts: all, how: 'You have all three crossings, now make them one network.', target: 1, reward: round5k(base * 4) };
     },
     regions: function (state, m, base) {   // every region of a country you already serve
       if (!PLACES || !m.lines) return null;
@@ -1030,6 +1208,15 @@
       case 'corridor': { var cl = corridorLegs(state, g.towns); f = cl / g.target; text = cl + ' of ' + g.target + ' legs joined' + (cl < g.target ? ' · next: ' + g.towns[firstOpenLeg(state, g.towns)].n + ' → ' + g.towns[firstOpenLeg(state, g.towns) + 1].n : ''); break; }
       case 'famous': { var fo = firstOpenLeg(state, g.towns), fl0 = corridorLegs(state, g.towns); f = fl0 / g.target; text = fl0 + ' of ' + g.target + ' legs joined' + (fl0 < g.target ? ' · next: ' + g.towns[fo].n + ' → ' + g.towns[fo + 1].n : ''); break; }
       case 'regions': { var rg0 = PLACES ? regionsOf(state, m, g.cc) : { served: [], missing: [] }; f = rg0.served.length / g.target; text = rg0.served.length + ' of ' + g.target + (rg0.served.length ? ' (' + rg0.served.join(', ') + ')' : ''); break; }
+      case 'tour': {
+        var tv = tourView(state, g), np = 0, nx = -1; g.towns.forEach(function (T, i) { if (T.res === 1) np++; if (T.res === undefined && nx < 0) nx = i; });
+        f = nx < 0 ? (np ? 1 : 0) : Math.min(0.99, np / g.target);
+        text = np + ' of ' + g.target + ' shows played';
+        if (nx >= 0) { var td = g.towns[nx].day - state.day; text += ' · next: ' + g.towns[nx].n + (td <= 0 ? ' tonight' : td === 1 ? ' tomorrow' : ' in ' + td + ' days') + ', ' + (tv[nx].ok ? 'ready ✓' : tv[nx].served ? 'served, but not joined to the last show' : 'no stop there yet'); }
+        break;
+      }
+      case 'wonder': { var ws = wonderState(state, g.spot, g.r || WONDER_M); f = ws / 2; text = ws === 2 ? 'Open to visitors' : ws ? 'A stop is there, but it isn\'t joined to anywhere 100 km away' : 'No stop near it yet'; break; }
+      case 'conthop': { var cp = contNets(state), cj0 = contsJoined(cp, g.conts), on = g.conts.filter(function (c) { return cp[c]; }); f = cj0 ? 1 : 0; text = cj0 ? 'Joined' : on.length === g.conts.length ? 'You have ground lines on all of them, but not joined yet' : 'Ground lines in ' + (on.join(' and ') || 'none of them') + ' so far'; break; }
       case 'airsave': {
         var as = S.stationMap(state).get(g.sid); if (!as) { bad = 'That airport stop is gone'; text = 'Airport gone'; break; }
         g.towns[0].x = as.x; g.towns[0].y = as.y;   // it may have been moved
@@ -1201,6 +1388,12 @@
         var missing = S.MODE_ORDER.filter(function (k) { return !best.modes[k] && (!state.unlocked || k === 'bus' || state.unlocked[k]); }).map(function (k) { return MODE_NAMES[k] || k; });
         return 'Best: the ' + (town || 'biggest') + ' network · missing: ' + (missing.join(', ') || 'none');
       }
+      case 'wonder': return g.how ? 'The real way there: ' + g.how + '.' : '';
+      case 'conthop': return g.how || '';
+      case 'tour': {
+        var tv2 = tourView(state, g), miss = g.towns.filter(function (T, i) { return T.res === undefined && !tv2[i].ok; });
+        return miss.length ? 'Still to join: ' + miss.map(function (T) { return T.n + ' (day ' + T.day + ')'; }).join(', ') : 'Every show left is ready.';
+      }
       case 'worldhub': {
         var ap = {}; lines.forEach(function (L) { if (!S.MODES[L.mode].straight || L.vehicles <= 0) return; L.stations.forEach(function (id) { var cs = ap[id] = ap[id] || {}; L.stations.forEach(function (o) { var q = sMap.get(o); if (q && q.cc && CONTINENT[q.cc]) cs[CONTINENT[q.cc]] = 1; }); }); });
         var bid = null; Object.keys(ap).forEach(function (id) { if (!bid || Object.keys(ap[id]).length > Object.keys(ap[bid]).length) bid = id; });
@@ -1243,9 +1436,9 @@
       var pool = capped.length ? capped : keys;
       var g = null, tries = pool.slice();
       while (!g && tries.length) {
-        var tw = 0; tries.forEach(function (q) { tw += goalWeight(q); });
+        var tw = 0; tries.forEach(function (q) { tw += goalWeight(q, G); });
         var pk = rnd(state) * tw, ix = 0;
-        for (; ix < tries.length - 1; ix++) { pk -= goalWeight(tries[ix]); if (pk <= 0) break; }
+        for (; ix < tries.length - 1; ix++) { pk -= goalWeight(tries[ix], G); if (pk <= 0) break; }
         var k = tries.splice(ix, 1)[0];
         g = makeGoal(state, k, m);
       }
@@ -1258,15 +1451,17 @@
       g.id = G.nextId++;
       g.start = state.day;
       if (g.days) g.deadline = state.day + g.days;
+      if (FRESH[g.key]) (G.had = G.had || {})[g.key] = 1;
       G.active.push(g); added.push(g);
     }
     return added;
   }
   /* v104: goals that send you somewhere on the map come up 3x as often, number goals (save, earn, carry X) a third as often */
-  var PLACE_GOALS = { corridor: 1, capitals: 1, capitalsair: 1, busyair: 1, aircountries: 1, worldhub: 1, roundworld: 1, domestic: 1, islandair: 1, spot: 1, landmark: 1, landmarks: 1, quickplace: 1, places: 1, countries: 1, crossborder: 1, continents: 1, longflight: 1, millioncity: 1, olympic: 1, borders: 1, national: 1, metrocities: 1, lmkind: 1, famous: 1, regions: 1, airsave: 1 };
-  function goalWeight(k) { return PLACE_GOALS[k] ? 3 : kindOf(k) === 'numbers' ? 0.33 : 1; }
+  var PLACE_GOALS = { corridor: 1, capitals: 1, capitalsair: 1, busyair: 1, aircountries: 1, worldhub: 1, roundworld: 1, domestic: 1, islandair: 1, spot: 1, landmark: 1, landmarks: 1, quickplace: 1, places: 1, countries: 1, crossborder: 1, continents: 1, longflight: 1, millioncity: 1, olympic: 1, borders: 1, national: 1, metrocities: 1, lmkind: 1, famous: 1, regions: 1, airsave: 1, tour: 1, wonder: 1, conthop: 1 };
+  var FRESH = { tour: 1, wonder: 1, conthop: 1 };   // v192: new types come up sooner until you have had each once
+  function goalWeight(k, G) { return FRESH[k] && G && !(G.had && G.had[k]) ? 12 : PLACE_GOALS[k] ? 3 : kindOf(k) === 'numbers' ? 0.33 : 1; }
   function remember(G, key) { if (!G.recent) G.recent = []; G.recent.unshift(key); if (G.recent.length > 12) G.recent.length = 12; }
-  function kindOf(key) { return { linelen: 'build', places: 'build', countries: 'build', lines: 'build', modeline: 'build', pax: 'numbers', dailyriders: 'numbers', profit: 'numbers', balance: 'numbers', spot: 'contract', ridersoon: 'contract', busonly: 'challenge', allprofit: 'challenge', airline: 'challenge', starline: 'challenge', hub: 'build', fleet: 'numbers', stops: 'build', modemix: 'build', longstops: 'build', crossborder: 'build', modekm: 'build', namer: 'build', reachpop: 'numbers', reachjobs: 'numbers', busyline: 'numbers', waiting: 'challenge', quickbal: 'contract', quickprofit: 'contract', quickstops: 'contract', loop: 'build', modehub: 'build', continents: 'build', airhub: 'build', modefleet: 'numbers', moderiders: 'numbers', modecount: 'build', groundkm: 'build', netmodes: 'build', longflight: 'build', rescue: 'contract', quickplace: 'contract', landmark: 'build', realnames: 'build', walklinks: 'build', upgrade: 'build', landmarks: 'build', lean: 'challenge', corridor: 'build', capitals: 'build', capitalsair: 'build', busyair: 'build', aircountries: 'build', airhub2: 'build', worldhub: 'build', roundworld: 'build', airrail: 'build', domestic: 'build', islandair: 'build', millioncity: 'build', olympic: 'build', borders: 'build', national: 'build', citylines: 'build', citymodes: 'build', metrocities: 'build', lmkind: 'build', famous: 'build', regions: 'build', airsave: 'build' }[key]; }
+  function kindOf(key) { return { linelen: 'build', places: 'build', countries: 'build', lines: 'build', modeline: 'build', pax: 'numbers', dailyriders: 'numbers', profit: 'numbers', balance: 'numbers', spot: 'contract', ridersoon: 'contract', busonly: 'challenge', allprofit: 'challenge', airline: 'challenge', starline: 'challenge', hub: 'build', fleet: 'numbers', stops: 'build', modemix: 'build', longstops: 'build', crossborder: 'build', modekm: 'build', namer: 'build', reachpop: 'numbers', reachjobs: 'numbers', busyline: 'numbers', waiting: 'challenge', quickbal: 'contract', quickprofit: 'contract', quickstops: 'contract', loop: 'build', modehub: 'build', continents: 'build', airhub: 'build', modefleet: 'numbers', moderiders: 'numbers', modecount: 'build', groundkm: 'build', netmodes: 'build', longflight: 'build', rescue: 'contract', quickplace: 'contract', landmark: 'build', realnames: 'build', walklinks: 'build', upgrade: 'build', landmarks: 'build', lean: 'challenge', corridor: 'build', capitals: 'build', capitalsair: 'build', busyair: 'build', aircountries: 'build', airhub2: 'build', worldhub: 'build', roundworld: 'build', airrail: 'build', domestic: 'build', islandair: 'build', millioncity: 'build', olympic: 'build', borders: 'build', national: 'build', citylines: 'build', citymodes: 'build', metrocities: 'build', lmkind: 'build', famous: 'build', regions: 'build', airsave: 'build', tour: 'build', wonder: 'build', conthop: 'build' }[key]; }
 
   /* Drop a goal you do not want, free. A different one takes its place. */
   function skip(state, id) {
@@ -1293,6 +1488,7 @@
         var ng = MAKERS.linelen(state, m, 0); g.title = ng.title; g.desc = ng.desc; g.target = ng.target; g.ground = 1;
       }
       if ((g.key === 'landmark' || g.key === 'landmarks') && g.desc) g.desc = g.desc.replace('within 400 m', 'within 500 m');   // v137   // v103: busy areas made before 1 km   // a goal type that no longer exists (for example the old "no crowding"): dropped without penalty
+      if (g.key === 'tour') tourDay(state, g, out);
       var p = progress(state, g, m);
       if (p.done) {
         state.balance += g.reward;
@@ -2464,7 +2660,7 @@
 
   var api = {
     seasonDemands: SEASONS.map(function (s) { return s.demand; }), ensure: ensureGoals, renameCity: renameCity, check: function (s) { return check(s); }, checkSteps: checkSteps, reqView: reqView, viewMetrics: viewMetrics, achCount: achCount, achList: achList, ACH_GROUPS: GROUPS, checkAch: checkAch, skip: skip, progress: progress, metrics: metrics, fx: fx, seasonOf: seasonOf, SEASONS: SEASONS,
-    activeEvents: activeEvents, ensureReq: ensureReq, reqProgress: reqProgress, reqNearest: reqNearest, SPOT_M: SPOT_M, RETIRE_DAYS: RETIRE_DAYS, LM_M: LM_M, goalDays: goalDays, corridorLegs: corridorLegs, firstOpenLeg: firstOpenLeg, capitalsJoined: capitalsJoined, journeyStep: journeyStep, journeyName: journeyName, abandonJourney: abandonJourney, makeJourney: makeJourney, checkJourney: checkJourney, POI_KINDS: POI_KINDS, netGroups: netGroups, setPlaces: setPlaces, makeLink: makeLink, declineRequest: declineRequest, moodOf: moodOf, makeRequest: makeRequest, checkRequests: checkRequests, spawnEvent: spawnEvent, EVENT_TYPES: EVENT_TYPES, goalDesc: goalDesc, GOAL_TYPES: Object.keys(MAKERS), makeGoal: function (state, key) { return makeGoal(state, key, metrics(state)); }, YEAR: YEAR
+    activeEvents: activeEvents, ensureReq: ensureReq, reqProgress: reqProgress, reqNearest: reqNearest, SPOT_M: SPOT_M, RETIRE_DAYS: RETIRE_DAYS, LM_M: LM_M, tourView: tourView, contOf: contOf, WONDERS: WONDERS, FAMOUS: FAMOUS, famousTowns: famousTowns, makeGoal: makeGoal, goalDays: goalDays, corridorLegs: corridorLegs, firstOpenLeg: firstOpenLeg, capitalsJoined: capitalsJoined, journeyStep: journeyStep, journeyName: journeyName, abandonJourney: abandonJourney, makeJourney: makeJourney, checkJourney: checkJourney, POI_KINDS: POI_KINDS, netGroups: netGroups, setPlaces: setPlaces, makeLink: makeLink, declineRequest: declineRequest, moodOf: moodOf, makeRequest: makeRequest, checkRequests: checkRequests, spawnEvent: spawnEvent, EVENT_TYPES: EVENT_TYPES, goalDesc: goalDesc, GOAL_TYPES: Object.keys(MAKERS), makeGoal: function (state, key) { return makeGoal(state, key, metrics(state)); }, YEAR: YEAR
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TGGoals = api;
