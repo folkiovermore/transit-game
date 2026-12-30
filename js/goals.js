@@ -1506,7 +1506,7 @@
         // v102: open-ended goals that sat unfinished for 90 days are retired, no penalty, so they don't block a slot for ever
         G.retired = (G.retired || 0) + 1; remember(G, g.key);
         if (!G.missed) G.missed = [];   // v116: listed with the missed ones, marked retired, so it doesn't just vanish
-        G.missed.unshift({ title: g.title, day: state.day, retired: 1 });
+        G.missed.unshift({ title: g.title, day: state.day, retired: 1, days: goalDays(g) });
         if (G.missed.length > 25) G.missed.pop();
         out.push({ type: 'goalRetired', goal: g });
       } else keep.push(g);

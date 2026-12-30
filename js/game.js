@@ -792,6 +792,8 @@
     walkC = { st: state, stats: state.stats, rev: walkRev, list: wl };
     return wl;
   }
+  /* v197: the numbers get the new links too, so goals, requests and badges count a walk between two stops as soon as it is there, not from the next day on */
+  function refreshWalks() { if (!state || !state.stats || !state.stats.lines) return; walkAt = 0; walkC.st = null; state.stats.walk = walksNow(); }
   function drawWalks() {   // v67: dotted white links between stops close enough to walk between
     if (V.s < 0.5) return;
     var wl = walksNow();
@@ -857,7 +859,7 @@
         }
       }
       if (showNames) {
-        drawLabel(s.name, p.x + r + 7, p.y + 1, LB_STOP);
+        drawLabel(cutName(s.name, 28), p.x + r + 7, p.y + 1, LB_STOP);
       }
     });
     if (far) [[0, 4.5, '#F2F2F2'], [1, 3.5, '#F2F2F2'], [2, 3.5, '#8a8f95']].forEach(function (k) {
@@ -1213,6 +1215,35 @@
     });
     return ok;
   }
+  var NAME_MAX = 60;   // v197: was 28, so "Uluslararası İstanbul Otogarı" was kept as "Uluslararası İstanbul Otoga…"; the map still shows 28
+  function cutName(n, max) { n = String(n || ''); return n.length > max ? n.slice(0, max - 1) + '…' : n; }
+  /* v197: names cut short before are looked up once more, one at a time, while nothing else is loading: something at the stop whose name begins the same. Names you
+     typed are left alone. s.nf = not found, not asked again. */
+  var fullBusy = false, fullTried = {}, fullN = 0;
+  function pumpFullNames() {
+    if (!state || fullBusy || realBusy || lmBusy || ferBusy || nBusy() || bulk.on || ui.editing || coolUntil > Date.now() || state.source !== 'osm') return;
+    var st = state, s = st.stations.find(function (q) { return /…$/.test(q.name) && !q.custom && !q.nf && !fullTried[q.id]; });
+    if (!s) { if (fullN) { say('Found the full names of ' + fullN + (fullN === 1 ? ' stop' : ' stops') + ' that were cut short.', 5000); fullN = 0; } return; }
+    fullTried[s.id] = 1;
+    if (!s.real) { s.named = false; s.nf = 1; queueName(s.id); return; }   // a street name: made again by the usual lookup
+    var was = s.name, pre = was.slice(0, -1).trim(), ll = map.unproject(L.point(centerPx.x + s.x, centerPx.y + s.y), Z), r = s.icao ? 0.04 : 0.005, k = r / Math.cos(ll.lat * Math.PI / 180);
+    var box = { s: ll.lat - r, n: ll.lat + r, w: ll.lng - k, e: ll.lng + k }, bx = '(' + [box.s, box.w, box.n, box.e].map(function (v) { return v.toFixed(5); }).join(',') + ')', rx = pre.slice(0, 24).trim().replace(/[^\p{L}\p{N} ,-]/gu, '.'), air = s.icao ? '["aeroway"="aerodrome"]' : '';
+    fullBusy = true;
+    fetchOverpass('[out:json][timeout:20];(' + ['name', 'name:en'].map(function (t) { return 'nwr["' + t + '"~"^' + rx + '"]' + air + bx + ';'; }).join('') + ');out center tags 40;', 25000, null, box).then(function (json) {
+      if (st !== state || s.name !== was || !json || !json.elements) return;
+      var best = null, bv = Infinity;
+      json.elements.forEach(function (e) {
+        var t = e.tags || {}, n = [t['name:en'], t.name].filter(function (v) { return v && v.indexOf(pre) === 0; })[0]; if (!n) return;
+        var la = e.lat !== undefined ? e.lat : e.center && e.center.lat, lo = e.lon !== undefined ? e.lon : e.center && e.center.lon;
+        var v = Math.hypot(la - ll.lat, lo - ll.lng) + (air || t.public_transport || t.railway || /bus_stop/.test(t.highway) || /bus_station|ferry_terminal/.test(t.amenity) ? 0 : 1);   // a real stop before a street or a shop
+        if (v < bv) { bv = v; best = n; }
+      });
+      if (!best) { s.nf = 1; return; }
+      s.name = cutName(best, NAME_MAX); fullN++; if (best.length > NAME_MAX) s.nf = 1;
+      scheduleSave(); if (ui.sheet === 'station' && ui.selStation === s.id && !ui.renamingStation) renderSheet();
+    }).catch(function () { /* asked again the next time the game is opened */ }).then(function () { fullBusy = false; });
+  }
+  setInterval(pumpFullNames, 1500);
   function applyReal(st, s, job, r, silent) {
     if (job.codeOnly) {   // v84: only the airport code was wanted, for an automatic line name
       s.icao = (r && r.icao) || ''; if (r && r.iata) s.iata = r.iata; scheduleSave(); updateAutoNames(); return { named: false, moved: false };
@@ -1224,7 +1255,7 @@
       else if (job.mode === 'ferry' && !silent) checkWater(st, s);
       return { named: false, moved: false };
     }
-    var name = r.name.length > 28 ? r.name.slice(0, 27) + '…' : r.name, p = projFn(r.lat, r.lng), moved = false;
+    var name = cutName(r.name, NAME_MAX), p = projFn(r.lat, r.lng), moved = false;
     if (r.d > 8 && canMoveTo(st, s, p)) { s.x = p.x; s.y = p.y; moved = true; }
     if (!s.custom || job.manual) { s.name = name; s.named = true; s.real = true; s.custom = false; }
     if (silent) return { named: true, moved: moved };
@@ -1524,7 +1555,7 @@
     var name = base;
     if (taken(name) && area && area !== base) name = base + ' (' + area + ')';
     for (var k = 2; taken(name); k++) name = base + ' ' + k;
-    s.name = name.length > 28 ? name.slice(0, 27) + '…' : name;
+    s.name = cutName(name, NAME_MAX);
     s.named = true;
     scheduleSave();
     updateAutoNames();
@@ -1674,6 +1705,7 @@
     state.stats = d.stats;
     try { Object.defineProperty(state.stats, '_seq', { value: d.seq, enumerable: false, configurable: true }); } catch (e) { /* ignore */ }
     if (d.served) { try { Object.defineProperty(state.stats, '_served', { value: d.served, enumerable: false, configurable: true }); } catch (e) { /* ignore */ } }   // v127: for tomorrow's growth
+    if (calc.stale) refreshWalks();   // built on while it was calculating
     calcDone();
   }
   function calcDone() {
@@ -1741,7 +1773,7 @@
     undoTrack();
     relayout();
     updateAutoNames();
-    calc.stale = true; walkRev++;   // v182: counted when the day ends
+    calc.stale = true; walkRev++; refreshWalks();   // v182: counted when the day ends
     if (!ui.editing) goalsSoon();   // while a line is being built the goals wait until it is done (Done comes here too)
     updateHud(); renderSheet(); renderBanner(); scheduleSave();
   }
@@ -1763,7 +1795,7 @@
       else if (ev.type === 'goal') say('Goal done: ' + ev.goal.title + '. +' + fmt(ev.goal.reward), 5200);
       else if (ev.type === 'tourShow') say(ev.ok ? '🎸 Sold out in ' + ev.city + '!' + (ev.next ? ' Next show: ' + ev.next.n + ', day ' + ev.next.day + '.' : '') : 'The band could not reach ' + ev.city + ', so that show is off.' + (ev.next ? ' Next: ' + ev.next.n + ', day ' + ev.next.day + '.' : ''), 5200);
       else if (ev.type === 'goalExpired') say((ev.goal.key === 'tour' ? 'The tour is over, no shows played: ' : 'Contract ran out: ') + ev.goal.title, 4200);
-      else if (ev.type === 'goalRetired') say('Goal missed after 90 days: ' + ev.goal.title + '. A new one takes its place.', 4800);
+      else if (ev.type === 'goalRetired') say('Goal missed after ' + TGGoals.goalDays(ev.goal) + ' days: ' + ev.goal.title + '. A new one takes its place.', 4800);
       else if (ev.type === 'event') say((ev.event.good ? 'Good news: ' : 'Trouble: ') + ev.event.title, 5200);
       else if (ev.type === 'eventEnd') say('Over: ' + ev.event.title, 3000);
       else if (ev.type === 'reqNew') { pumpReqNames(); say('🏛 New request from ' + ev.req.town + ': ' + (ev.req.type === 'link' ? 'a big contract to ' + (ev.req.dbName || 'a city far away') + ', ' + ev.req.km + ' km' : ev.req.type === 'ferry' ? 'a ferry to ' + ev.req.place : ev.req.type === 'stlink' ? 'join ' + ev.req.place + ' and ' + ev.req.toName : ev.req.type === 'feeder' ? 'a local line for ' + ev.req.place : ev.req.type === 'twin' ? 'twin towns with ' + ev.req.place + ', ' + ev.req.km + ' km' : ev.req.type === 'outing' ? 'an easy day out at ' + ev.req.place : ev.req.type === 'poi' ? ev.req.place + ' needs a stop' : ev.req.type === 'airport' ? 'join it to its airport, ' + ev.req.place : ev.req.type === 'border' ? (ev.req.dbName || 'a town') + ' across the border wants a link' : ev.req.type === 'fresh' ? 'it wants lines of its own' : ev.req.type === 'area' ? 'a neighbourhood wants a stop' : 'a town nearby wants a link') + '. See Goals › Requests.', 5200); }
@@ -1872,22 +1904,23 @@
      and inside one town "[BUS] Dublin Abbey Street - Brackenstown Road". The names update as the line changes. Renaming a line
      yourself switches it off for that line; saving an empty name switches it back on. */
   var MODE_TAG = { bus: 'BUS', tram: 'TRAM', lightrail: 'LR', metro: 'M', rail: 'CR', intercity: 'IC', hsr: 'HSR', coach: 'C', ferry: 'F', plane: 'PLANE' };
+  function endName(q) { return shortName(cutName(q.name, 28)); }   // v197: line names are made from the first 28 letters of a stop's name, as before
   function shortName(n) { return String(n || '').replace(/\s*\(.*?\)\s*$/, '').replace(/…$/, '').trim(); }
   function autoLineName(L, sm0) {
     var n = L.stations.length; if (n < 2) return null;
     var sm = sm0 || S.stationMap(state), loop = S.isLoop(L), a = sm.get(L.stations[0]), b = sm.get(L.stations[loop ? n - 2 : n - 1]);
     if (!a || !b) return null;
     var tag = '[' + (MODE_TAG[L.mode] || L.mode.toUpperCase()) + '] ', ta = a.town || '', tb = b.town || '', nm;
-    if (L.mode === 'plane') nm = (a.icao || a.iata || shortName(ta || a.name)) + ' - ' + (b.icao || b.iata || shortName(tb || b.name));
-    else if (loop) nm = (ta || shortName(a.name)) + ' loop';
+    if (L.mode === 'plane') nm = (a.icao || a.iata || (ta ? shortName(ta) : endName(a))) + ' - ' + (b.icao || b.iata || (tb ? shortName(tb) : endName(b)));
+    else if (loop) nm = (ta || endName(a)) + ' loop';
     else if (ta && tb && ta !== tb) nm = ta + ' - ' + tb;
     else {
-      nm = shortName(a.name) + ' - ' + shortName(b.name);
+      nm = endName(a) + ' - ' + endName(b);
       if (ta && (tag + ta + ' ' + nm).length <= 40) nm = ta + ' ' + nm;
     }
     nm = tag + nm;
     if (nm.length > 40 && !loop && L.mode !== 'plane' && !(ta && tb && ta !== tb)) {   // v101: too long: keep only the area part of names like "Grottarossa/Istituto Asisium"
-      var cut = function (x) { x = shortName(x); var i = x.indexOf('/'); return i > 0 ? x.slice(0, i).trim() : x; };   // keep the area: "Grottarossa"
+      var cut = function (x) { x = shortName(cutName(x, 28)); var i = x.indexOf('/'); return i > 0 ? x.slice(0, i).trim() : x; };   // keep the area: "Grottarossa"
       var nm2 = tag + cut(a.name) + ' - ' + cut(b.name);
       if (ta && (tag + ta + ' ' + cut(a.name) + ' - ' + cut(b.name)).length <= 40) nm2 = tag + ta + ' ' + cut(a.name) + ' - ' + cut(b.name);
       if (nm2.length > 40) nm2 = tag + cut(a.name).slice(0, Math.max(6, 39 - tag.length - 3 - cut(b.name).length)).trim() + ' - ' + cut(b.name);
@@ -2122,7 +2155,7 @@
     };
     PO.w.postMessage({ seq: seq, title: c.town, sub: 'day ' + state.day, dark: PO.dark, seed: PO.seed, ms: 9000,
       lines: ls.map(function (L) { return { id: L.id, fam: L.branchOf || L.id, name: lineRaw(L).replace(/^\[[^\]]*\]\s*/, ''), color: L.color, stations: L.stations.slice() }; }),
-      stations: Object.keys(used).map(function (id) { var q = sm.get(+id); return { id: q.id, name: q.name, x: q.x, y: q.y, r: rail[id] ? 1 : 0 }; }),
+      stations: Object.keys(used).map(function (id) { var q = sm.get(+id); return { id: q.id, name: cutName(q.name, 28), x: q.x, y: q.y, r: rail[id] ? 1 : 0 }; }),
       walks: ((state.stats && state.stats.walk) || []).filter(function (w) { return used[w.a] && used[w.b]; }) });
     if (ui.sheet === 'poster') renderSheet();
   }
@@ -2350,7 +2383,7 @@
   }
   function sheetSearch() {
     var S0 = ui.search || { q: '' }, L0 = ui.editing ? S.lineById(state, ui.editing) : null;
-    var h = head('Find a place', L0 ? 'Adding stops to ' + esc(lineName(L0)) + ': pick a result to add it as a stop' : 'Search for a station, street, landmark or town');
+    var h = head('Find a place', L0 ? 'Adding stops to ' + lineName(L0) + ': pick a result to add it as a stop' : 'Search for a station, street, landmark or town');
     h += '<div class="renamerow"><input id="searchInput" type="search" placeholder="For example Coimbra-B or Croke Park" value="' + esc(S0.q || '') + '" autocomplete="off" enterkeyhint="search">' +
       '<button type="button" class="btn primary" data-act="dosearch">Search</button></div>';
     if (S0.busy) h += '<p class="muted small">Searching…</p>';
@@ -2379,7 +2412,7 @@
     editTap(g, hit);
     if (state.stations.length > n0) {   // a new stop was made: name it after the place found (a real-stop lookup may still refine it)
       var ns = state.stations[state.stations.length - 1];
-      if (/station|halt|stop|platform|terminal|aerodrome|airport/i.test((r.type || '') + ' ' + (r.category || '') + ' ' + (r.class || ''))) { ns.name = lb.title.slice(0, 28); ns.named = true; ns.real = true; }
+      if (/station|halt|stop|platform|terminal|aerodrome|airport/i.test((r.type || '') + ' ' + (r.category || '') + ' ' + (r.class || ''))) { ns.name = cutName(lb.title, NAME_MAX); ns.named = true; ns.real = true; }
     }
     ui.sheet = 'none'; renderSheet();
   }
@@ -2917,9 +2950,9 @@
       });
     }
     if (G.missed && G.missed.length) {
-      h += '<div class="muted small"><b>Recently missed</b> <span class="muted">(including goals still open after ' + (window.TGGoals && TGGoals.RETIRE_DAYS || 90) + ' days)</span></div>';
+      h += '<div class="muted small"><b>Recently missed</b> <span class="muted">(including goals that stayed open too long: 90 days, 180 for the big ones)</span></div>';
       G.missed.slice(0, 5).forEach(function (d) {
-        h += '<div class="lrow muted small"><span>Day ' + d.day + ' · ' + esc(newMoney(d.title)) + (d.retired ? ' (after 90 days)' : '') + '</span><span class="grow"></span><span class="neg">missed</span></div>';
+        h += '<div class="lrow muted small"><span>Day ' + d.day + ' · ' + esc(newMoney(d.title)) + (d.retired ? ' (' + (d.days ? 'after ' + d.days + ' days' : 'out of time') + ')' : '') + '</span><span class="grow"></span><span class="neg">missed</span></div>';
       });
     } else if (G.failed) h += '<div class="muted small">Contracts missed before this update were not recorded by name.</div>';
     return h;
@@ -3058,7 +3091,7 @@
       if (state !== st0 || !L || L.vehicles + ':' + L.tier !== was) return;
       if (!P || P.why) { toast(P && P.why === 'strike' ? 'This line is on strike: it earns again when the strike is over' : 'That did not work out, please try again', 4000); return; }
       var a = P.now, b = P.best, D = TGGoals.seasonDemands, nm = lineName(L), ty = function (o) { return o.n + ' × ' + esc(S.tierOf({ mode: L.mode, tier: o.tier }).name); };
-      if (a.min >= 0) { toast(nm + ' is fine: it only loses money because of an event, and earns about ' + fmt(a.avg) + ' a day in a normal year', 6000); return; }
+      if (a.min >= 0) { toast(lineRaw(L) + ' is fine: it only loses money because of an event, and earns about ' + fmt(a.avg) + ' a day in a normal year', 6000); return; }
       var others = P.others > 1000 ? '<p class="muted small">Its riders also pay about ' + fmt(P.others) + ' a day on your other lines.</p>' : '';
       if (!b || (b.n === a.n && b.tier === a.tier) || (!P.earns && b.avg - a.avg < Math.abs(a.avg) * 0.2)) {
         ask('<b>' + nm + ' can\'t earn money yet</b><p>No vehicle type or number helps: it has too few riders for what it costs to run (now about ' + fmt(a.avg) + ' a day). More stops or connections could bring more.</p>' + others, 'OK', 'Close', function () { /* nothing to do */ }, true);
@@ -3075,7 +3108,7 @@
           if (state !== st0 || !q || q.vehicles + ':' + q.tier !== was) { toast('The line has changed meanwhile, please try again', 3000); return; }
           if (b.price > 0 && state.balance < b.price) { toast('Need ' + fmt(b.price), 3000); return; }
           state.balance -= b.price; q.vehicles = b.n; if (S.TIERS[q.mode]) q.tier = b.tier; q.hold = 1; q.hl = Math.round(b.load * 100) / 100;
-          toast(nm + ' now has ' + ty(b) + '. Undo takes it back.', 5000); afterChange(); renderSheet();
+          toast(lineRaw(q) + ' now has ' + b.n + ' × ' + S.tierOf({ mode: q.mode, tier: b.tier }).name + '. Undo takes it back.', 5000); afterChange(); renderSheet();
         }, true);
     });
   }
@@ -3254,7 +3287,7 @@
     h += '<div class="stats"><div><b>' + num(pop) + '</b><span>residents nearby</span></div><div><b>' + num(jobs) + '</b><span>jobs nearby</span></div>' +
       '<div><b>' + num(waiting) + '</b><span>left behind / day</span></div></div>';
     if (ui.renamingStation) {
-      h += '<div class="renamerow"><input id="stationNameInput" type="text" maxlength="28" placeholder="Station name (empty = automatic)" value="' + esc(s.name) + '" autocomplete="off"><button type="button" class="btn primary" data-act="ssave">Save</button><button type="button" class="btn" data-act="scancel">Cancel</button></div>';
+      h += '<div class="renamerow"><input id="stationNameInput" type="text" maxlength="' + NAME_MAX + '" placeholder="Station name (empty = automatic)" value="' + esc(s.name) + '" autocomplete="off"><button type="button" class="btn primary" data-act="ssave">Save</button><button type="button" class="btn" data-act="scancel">Cancel</button></div>';
     }
     if (s.town) h += '<p class="muted small">' + flagOf(s.cc) + ' <a href="#" data-act="cityof" data-id="' + s.id + '">' + esc(s.town) + ' city page</a></p>';
     if (serving.length) h += '<div class="btnrow"><button type="button" class="btn primary" data-act="follow">Follow a passenger</button></div>';
@@ -3328,7 +3361,7 @@
       case 'ssave': {
         var si = $('stationNameInput'), st2 = S.stationMap(state).get(ui.selStation);
         if (st2 && si) {
-          var nm2 = si.value.trim().slice(0, 28);
+          var nm2 = si.value.trim().slice(0, NAME_MAX);
           if (nm2) { st2.name = nm2; st2.named = true; st2.custom = true; }
           else { st2.custom = false; st2.named = false; st2.name = 'Stop ' + st2.id; queueName(st2.id); }   // back to the automatic street name
         }
@@ -3360,7 +3393,7 @@
       case 'settier': {
         var Lt = S.lineById(state, ui.selLine), ti = +t.getAttribute('data-id'), tt = Lt && S.TIERS[Lt.mode][ti];
         var rt = S.setTier(state, ui.selLine, ti);
-        if (rt.ok) { ui.pickingTier = false; toast(lineName(Lt) + ' now runs ' + tt.name + (rt.cost >= 0 ? ', ' + fmt(rt.cost) : ', ' + fmt(-rt.cost) + ' back')); afterChange(); }
+        if (rt.ok) { ui.pickingTier = false; toast(lineRaw(Lt) + ' now runs ' + tt.name + (rt.cost >= 0 ? ', ' + fmt(rt.cost) : ', ' + fmt(-rt.cost) + ' back')); afterChange(); }
         else toast(rt.msg);
         renderSheet(); break;
       }
@@ -3582,6 +3615,11 @@
     return data;
   }
 
+  /* v197: a line still being built when the game was closed stayed behind with one stop or none: it is taken away when the game opens, its stop refunded */
+  function dropGhostLines() {
+    state.lines.filter(function (L) { return L.stations.length < 2; }).forEach(function (L) { while (L.stations.length) if (!S.undoLastStop(state, L.id).ok) break; S.deleteLine(state, L.id); });
+  }
+
   /* ---------- new game and start screen ---------- */
   function beginGame(st, view) {
     state = st; sayQ = []; toastNow = null;
@@ -3594,7 +3632,7 @@
     ui.lastS = 0;
     $('start').className = 'overlay hidden';
     $('over').className = 'overlay hidden';
-    fixWrappedStops(); fixCanaryChunks(); fixNorthAfricaChunks(); relayout(); initCalc(); undoReset(); loadPlaces(); updateAutoNames();
+    dropGhostLines(); fixWrappedStops(); fixCanaryChunks(); fixNorthAfricaChunks(); relayout(); initCalc(); undoReset(); loadPlaces(); updateAutoNames();
     if (state.stats && state.stats.lines && calc.ok) requestStats();   // a loaded game shows its saved numbers at once and the worker refreshes them
     else state.stats = S.computeNetwork(state);
     if (window.TGGoals) { TGGoals.ensure(state); var evs0 = TGGoals.check(state); setTimeout(function () { handleEvents(evs0.filter(function (e) { return e.type === 'ach' || e.type === 'achBulk'; })); }, 1500); }
@@ -3832,7 +3870,7 @@
     tr = tr || {};
     var id = boxId(b) + (tr.conv ? '|' + tr.conv.cx + ',' + tr.conv.cy : '');   // v181: points belong to this game's centre
     if (skipping) return Promise.reject(new Error('skipped'));
-    if (pieceCache.has(id)) return Promise.resolve(pieceCache.get(id));
+    if (pieceCache.has(id)) { if (tr.kept) tr.kept.push(id); return Promise.resolve(pieceCache.get(id)); }
     startSplit = startSplit || !!denseBoxes[id];
     function pieces() {
       var out = [], chain = Promise.resolve();
@@ -3842,7 +3880,7 @@
           if (tr.stack) { tr.stack.length = depth; tr.stack[depth] = qi + 1; }
           if (depth === 0 && tr.conv) tr.conv = { cx: tr.conv.cx, cy: tr.conv.cy, mpp: mppAt((q.s + q.n) / 2) };
           return fetchBox(q, depth + 1, false, tr).then(function (els) {
-            if (depth === 0 && tr.onPiece) { tr.onPiece(qi, els, q); out.push([]); } else out.push(els);   // v56: a finished quarter is saved at once
+            if (depth === 0 && tr.onPiece) { tr.onPiece(qi, els, q); out.push([]); (tr.kept || []).forEach(function (kid) { pieceCache.delete(kid); }); tr.kept = []; } else out.push(els);   // v197: a quarter that is in the game is not needed in memory any more   // v56: a finished quarter is saved at once
             if (tr.stack && depth === 0) tr.done = qi + 1;
           });
         });
@@ -3858,13 +3896,13 @@
           if (/failed to fetch|networkerror|no connection|server busy|load failed|error page/i.test(why)) { noteServerResult(false, why); tr.err = why; tr.errAt = Date.now(); throw e; }   // a network problem is not a sign the square is too heavy: do not cut it up
           lastLoadError = why; denseBoxes[id] = true; tr.err = why + ' (cutting the square into 4 smaller ones)'; tr.errAt = Date.now(); if (depth >= 3) throw e; return pieces();
         });
-    return run.then(function (els) { if (depth) pieceCache.set(id, els); return els; });
+    return run.then(function (els) { if (depth) { pieceCache.set(id, els); if (tr.kept) tr.kept.push(id); } return els; });
   }
   var jobs = {}, lastJob = {};   // live progress of the area being loaded: pieces done, what is being asked, last error (shown in the Map data card)
   function fetchChunkElements(key, hooks) {
     var old = lastJob[key] || {};
     var tr = jobs[key] = { t0: Date.now(), stack: [], done: 0, tries: 0, host: '', err: old.err || '', errAt: old.errAt || 0, reqAt: 0, srv: old.srv };   // v80: keep what each server said last time
-    if (hooks) { tr.doneParts = hooks.doneParts; tr.onPiece = hooks.onPiece; if (centerPx) tr.conv = { cx: centerPx.x, cy: centerPx.y, mpp: 0 }; }
+    if (hooks) { tr.doneParts = hooks.doneParts; tr.onPiece = hooks.onPiece; tr.kept = []; if (centerPx) tr.conv = { cx: centerPx.x, cy: centerPx.y, mpp: 0 }; }
     return fetchBox(TGOsm.chunkBox(key), 0, false, tr).then(function (r) { delete jobs[key]; delete lastJob[key]; return r; }, function (e) { lastJob[key] = { err: tr.err, errAt: tr.errAt, srv: tr.srv }; delete jobs[key]; throw e; });
   }
   function jobText(k) {
