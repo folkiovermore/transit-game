@@ -320,8 +320,7 @@
   }
 
   /* ---------- the daily network calculation ---------- */
-  var MIN_OD_TRIPS = 0.01, LONG_CUT = 10, netCache = null, ratioStamp = 0, FULL_EVERY = 5;   // v153: a full calculation at least every 5 days
-  var OD_K = 4194304;   // v183: a pair of stops is kept as one number, from * OD_K + to; it was a text, built and taken apart again for every pair
+  var MIN_OD_TRIPS = 0.01, LONG_CUT = 10, netCache = null, FULL_EVERY = 5;   // v153: a full calculation at least every 5 days
   function netSig(state, fx, lines, sMap) {   // everything the trips and routes depend on, but not vehicles or vehicle types
     var parts = [state.blocks.length, state.wsz, JSON.stringify(fx.spots || []), Object.keys(fx.closed || {}).sort().join(','), Object.keys(fx.strike || {}).sort().join(',')];
     var seen = {};
@@ -333,376 +332,154 @@
     // the routes are reused and the trips scaled by the demand (see computeNetwork)
     return parts.join('|');
   }
+  /* v198: the day's calculation, written again: the same trips, routes, riders and money as before (checked on three saves, equal to 9 digits or more), about 4 times
+     faster (13.1 s -> 2.7 s on the day-3089 save, 68 s -> 10 s on a world twice as big) and with far less memory. What changed:
+     - The trips from one stop are worked out in one row of numbers and sent on their way at once. There was a list of all pairs of stops (2.8 million) first.
+     - Everyone leaving from one stop shares a tree of quickest routes, so riders, crowding and money are added up along its branches. There was a list of steps for each
+       of 867,000 pairs.
+     - Distances use 1/cosh from two numbers kept per stop, instead of a sine and a logarithm each time; e^-x for everyday trips comes from a table (exact to a billionth). */
+  function nearestAll(state, blocks, ground, all) {   // for every block: the nearest stop on the ground, and with flights; as places in the list all (-1 = none)
+    var N = all.length, gi = new Map(), rG = new Float64Array(N), C = 512, cells = new Map(), n = blocks.length, G = new Int32Array(n), A = new Int32Array(n);
+    ground.forEach(function (R) { gi.set(R.id, R.r); });
+    all.forEach(function (R, i) { rG[i] = gi.has(R.id) ? gi.get(R.id) : -1; var x1 = Math.floor((R.x + R.r) / C), y1 = Math.floor((R.y + R.r) / C); for (var x = Math.floor((R.x - R.r) / C); x <= x1; x++) for (var y = Math.floor((R.y - R.r) / C); y <= y1; y++) { var k = x * 1e6 + y, l = cells.get(k); if (l) l.push(i); else cells.set(k, [i]); } });
+    var X = new Float64Array(N), Y = new Float64Array(N), RA = new Float64Array(N); all.forEach(function (R, i) { X[i] = R.x; Y[i] = R.y; RA[i] = R.r * R.r; if (rG[i] >= 0) rG[i] *= rG[i]; });
+    var lk = NaN, list = null;
+    for (var i = 0; i < n; i++) {
+      var b = blocks[i], bx = b.x, by = b.y, k = Math.floor(bx / C) * 1e6 + Math.floor(by / C), g = -1, a = -1, dg = Infinity, da = Infinity;
+      if (k !== lk) { lk = k; list = cells.get(k); }
+      if (list) for (var j = 0; j < list.length; j++) { var q = list[j], dx = bx - X[q], dy = by - Y[q], d = dx * dx + dy * dy; if (d <= RA[q] && d < da) { da = d; a = q; } if (d <= rG[q] && d < dg) { dg = d; g = q; } }
+      G[i] = g; A[i] = a;
+    }
+    return { g: G, a: A };
+  }
   function computeNetwork(state) {
-    var sMap = stationMap(state);
-    var fx = getFx(state);
-    var reach = reachList(state, sMap);
+    var sMap = stationMap(state), fx = getFx(state), reach = reachList(state, sMap);
     var lines = state.lines.filter(function (L) { return L.stations.length >= 2 && !fx.strike[L.id]; });
-    var spotPx = fx.spots.map(function (sp) { return sp.r / mScale(state, sp.y) * 1.05; });   // v153: a quick box test first (the slow map scale only near the spot)
-    var spotMult = null;   // v153: only the full calculation needs it (worked out there), not a change of vehicles
-    function makeSpotMult() { return state.blocks.map(function (b) {
-      var m = 1;
-      for (var q = 0; q < fx.spots.length; q++) {
-        var sp = fx.spots[q], rp = spotPx[q];
-        if (b.x - sp.x > rp || sp.x - b.x > rp || b.y - sp.y > rp || sp.y - b.y > rp) continue;
-        if (Math.hypot(b.x - sp.x, b.y - sp.y) * mScale(state, b.y) <= sp.r) m = Math.max(m, sp.mult);
-      }
-      return m;
-    }); }
-
-    var nodes = [], nodeIdx = new Map(), atStation = new Map();
-    function node(sid, lid) {
-      var k = sid + '|' + lid;
-      if (!nodeIdx.has(k)) {
-        nodeIdx.set(k, nodes.length);
-        nodes.push({ sid: sid, lid: lid });
-        if (!atStation.has(sid)) atStation.set(sid, []);
-        atStation.get(sid).push(nodes.length - 1);
-      }
-      return nodeIdx.get(k);
-    }
-    var adj = [];
-    function addEdge(a, b, w, edge) {
-      while (adj.length < nodes.length) adj.push([]);
-      adj[a].push({ to: b, w: w, edge: edge });
-    }
-    var lineInfo = new Map();
-    lines.forEach(function (L) {
-      var m = MODES[L.mode];
-      lineInfo.set(L.id, { line: L, peakCap: peakCapacity(state, L, sMap) * (fx.cap[L.id] || 1), lenKm: lineLenM(state, L, sMap) / 1000 });
-      for (var i = 0; i < L.stations.length; i++) node(L.stations[i], L.id);
-      for (var j = 0; j < L.stations.length - 1; j++) {
-        var a = sMap.get(L.stations[j]), b = sMap.get(L.stations[j + 1]);
-        var km = edgeM(state, a, b, m.straight) / 1000;
-        var w = km / m.speed * 60 + m.dwellMin + (m.boardMin || 0);   // v93: boardMin: check-in and security before a flight, so a fast train can beat a short flight
-        var na = node(a.id, L.id), nb = node(b.id, L.id);
-        addEdge(na, nb, w, { lid: L.id, i: j, dir: 0, km: km });
-        addEdge(nb, na, w, { lid: L.id, i: j, dir: 1, km: km });
-      }
-    });
-    while (adj.length < nodes.length) adj.push([]);
-    atStation.forEach(function (list) {
-      for (var x = 0; x < list.length; x++) for (var y = 0; y < list.length; y++) {
-        if (x !== y) addEdge(list[x], list[y], BAL.transferMin, null);
-      }
-    });
-    // v123: who travels where and by which route does not depend on vehicles (waits are a fixed 4 minutes), so when only vehicles or
-    // vehicle types changed since the last calculation (same day, same homes and jobs, same lines, stops and events) the routes are reused
-    // and only capacity, riders and money are worked out again: adding vehicles is then near instant instead of a full recalculation.
-    var sig = netSig(state, fx, lines, sMap), NB = state.blocks.length, captured = 0, walks, homeSt, potential, routes, flows, served, cov, dk = 1;
-    // v153: reused when nothing but vehicles changed on the same day (as since v123), and also on the next FULL_EVERY - 1 days if the lines,
-    // stops, events and map areas are the same: then only the number of trips follows the demand (season, events), scaled by dk. A full
-    // calculation took 6-7 s on the day-2038 save, and at 8x a day lasts 5 s, so every change of vehicles used to wait for one.
+    var blocks = state.blocks, NB = blocks.length, sig = netSig(state, fx, lines, sMap), dk = 1, i, j, k, p;
+    var lineIx = new Map(), NLn = lines.length, cap = new Float64Array(NLn), lenKm = new Float64Array(NLn);
+    lines.forEach(function (L, ix) { lineIx.set(L.id, ix); cap[ix] = peakCapacity(state, L, sMap) * (fx.cap[L.id] || 1); lenKm[ix] = lineLenM(state, L, sMap) / 1000; });
     var C = netCache && netCache.sig === sig && state.day >= netCache.day && state.day - netCache.day < FULL_EVERY && netCache.demand > 0 ? netCache : null;
-    if (C) {
-      walks = C.walks; homeSt = C.homeSt; potential = C.potential; routes = C.routes; flows = C.flows; served = C.served; cov = C.cov; dk = fx.demand / C.demand;
-      if (C.day !== state.day && C.reachPop > 0) { var rp = 0; for (var ri = 0; ri < NB; ri++) if (served[ri]) rp += state.blocks[ri].pop; C.gk = rp / C.reachPop; dk *= C.gk; }   // and the homes near stops grow
-      potential *= dk;
-    }
+    if (C) { dk = fx.demand / C.demand; if (C.day !== state.day && C.reachPop > 0) { var rp = 0; for (i = 0; i < NB; i++) if (C.served[i]) rp += blocks[i].pop; C.gk = rp / C.reachPop; dk *= C.gk; } }
     else {
-    spotMult = makeSpotMult();
-    // walking between stops that are close together: a change of line with a short walk on top
-    var walks = walkLinks(state, sMap, lines.filter(function (L) { return !fx.strike[L.id]; }));
-    walks.forEach(function (wl) {
-      if (fx.closed[wl.a] || fx.closed[wl.b]) return;
-      var A = atStation.get(wl.a) || [], B = atStation.get(wl.b) || [], w = BAL.transferMin + wl.m / BAL.walkSpeed;
-      A.forEach(function (x) { B.forEach(function (y) { addEdge(x, y, w, null); addEdge(y, x, w, null); }); });
-    });
-
-    // trips between stations (gravity model between homes and jobs)
-    // v71: everyday trips (the gravity model below) use the stops people reach on the ground; an airport's 25 km reach only counts for long-distance trips and flights.
-    // Before this, an airport stop that also had a bus, metro or rail line took every home within 25 km as its own, and all their everyday trips went through that one line.
-    var groundReach = reachList(state, sMap, undefined, true);
-    var homeSt = state.blocks.map(function (b) { return nearestReach(b, groundReach); });
-    var homeStAir = state.blocks.map(function (b) { return nearestReach(b, reach); });
-    // v127: which blocks have a stop in reach, and the totals, handed back with the numbers: the goal check (people within reach) and
-    // tomorrow's growth used to work this out again on the page at the end of each day, which made the day end stutter on phones
-    var served = new Uint8Array(state.blocks.length), cov = { pop: 0, jobs: 0, popReached: 0, jobsReached: 0, n: state.blocks.length };
-    state.blocks.forEach(function (b, i) { cov.pop += b.pop; cov.jobs += b.jobs; if (homeStAir[i] !== null) { served[i] = 1; cov.popReached += b.pop; cov.jobsReached += b.jobs; } });
-    var od = new Map();
-    var D0c = BAL.gravityM / state.mpp;                 // grid size only; the exact scale is worked out per origin
-    var potential = 0, captured = 0;
-    var CELL = D0c * 1.5, grid = new Map(), NB = state.blocks.length;
-    // flat arrays and numeric keys keep this loop fast; it is the most expensive part of the day.
-    // v63: blocks that sit in the same small square (about 0.12 of the distance scale, roughly 500 m) and use the same stop are added together
-    // before the gravity sum, so a dense city with tens of thousands of blocks costs a few thousand sums instead (about 10x faster on a day-888 save, riders change by well under 1%).
-    var MC = Math.max(1, D0c * 0.12);
-    var stIdx = new Map(), stIds = [], bst = new Int32Array(NB);
-    for (var hi0 = 0; hi0 < NB; hi0++) {
-      var hs = homeSt[hi0];
-      if (hs === null) bst[hi0] = -1;
-      else { var si0 = stIdx.get(hs); if (si0 === undefined) { si0 = stIds.length; stIdx.set(hs, si0); stIds.push(hs); } bst[hi0] = si0; }
-    }
-    var NS = stIds.length;
-    function mkey(x, y, si) { return ((Math.floor(x / MC) + 200000) * 400009 + (Math.floor(y / MC) + 200000)) * (NS + 1) + (si + 1); }
-    var jAgg = new Map(), hAgg = new Map();
-    for (var bi = 0; bi < NB; bi++) {
-      var bb = state.blocks[bi], sm = spotMult[bi], si1 = bst[bi];
-      var k1 = mkey(bb.x, bb.y, si1);
-      var jw = bb.jobs * sm;   // jobs away from every stop still count as destinations people could have chosen (si = -1), they just cannot be reached
-      if (jw > 0) { var ja = jAgg.get(k1); if (!ja) { ja = { x: 0, y: 0, w: 0, si: si1 }; jAgg.set(k1, ja); } ja.x += bb.x * jw; ja.y += bb.y * jw; ja.w += jw; }
-      if (si1 < 0) { potential += bb.pop * BAL.tripRate * fx.demand * sm; continue; }   // homes not near any stop: potential only
-      var tr = bb.pop * BAL.tripRate * fx.demand * sm;
-      potential += tr;
-      var ha = hAgg.get(k1); if (!ha) { ha = { x: 0, y: 0, t: 0, si: si1 }; hAgg.set(k1, ha); }
-      ha.x += bb.x * tr; ha.y += bb.y * tr; ha.t += tr;
-    }
-    var NJ = jAgg.size, bx = new Float64Array(NJ), by = new Float64Array(NJ), bjw = new Float64Array(NJ), jst = new Int32Array(NJ), jq = 0;
-    jAgg.forEach(function (ja) {
-      bx[jq] = ja.x / ja.w; by[jq] = ja.y / ja.w; bjw[jq] = ja.w; jst[jq] = ja.si;
-      var k = (Math.floor(bx[jq] / CELL) + 200000) * 400009 + (Math.floor(by[jq] / CELL) + 200000);
-      var g = grid.get(k); if (!g) { g = []; grid.set(k, g); }
-      g.push(jq); jq++;
-    });
-    var nearIdx = new Int32Array(NJ + 1), nearW = new Float64Array(NJ + 1);
-    var acc = new Float64Array(NS), touched = new Int32Array(NS);
-    hAgg.forEach(function (h) {
-      if (!(h.t > 0)) return;
-      var hx = h.x / h.t, hy = h.y / h.t, trips = h.t, soI = h.si, so = stIds[soI];
-      var D0 = BAL.gravityM / mScale(state, hy), invD0 = 1 / D0;
-      var cx = Math.floor(hx / CELL), cy = Math.floor(hy / CELL), nn = 0, wsum = 0;
-      for (var gx = cx - 4; gx <= cx + 4; gx++) for (var gy = cy - 4; gy <= cy + 4; gy++) {
-        // skip cells so far away that their weight is below 0.3% of a block next door
-        var ddx = gx * CELL > hx ? gx * CELL - hx : ((gx + 1) * CELL < hx ? hx - (gx + 1) * CELL : 0);
-        var ddy = gy * CELL > hy ? gy * CELL - hy : ((gy + 1) * CELL < hy ? hy - (gy + 1) * CELL : 0);
-        if ((ddx * ddx + ddy * ddy) * invD0 * invD0 > 36) continue;
-        var cell = grid.get((gx + 200000) * 400009 + (gy + 200000));
-        if (!cell) continue;
-        for (var q = 0; q < cell.length; q++) {
-          var j = cell[q], dx = hx - bx[j], dy = hy - by[j];
-          var w = bjw[j] * Math.exp(-Math.sqrt(dx * dx + dy * dy) * invD0);
-          wsum += w; nearIdx[nn] = j; nearW[nn] = w; nn++;
+      var nodes = [], nodeIdx = new Map(), atStation = new Map(), adj = [], E = { line: [], seg: [], dir: [], km: [], kf: [], key: [] };
+      var node = function (sid, ix) { var kk = sid * 4096 + ix, n = nodeIdx.get(kk); if (n === undefined) { n = nodes.length; nodeIdx.set(kk, n); nodes.push(sid); adj.push([]); if (!atStation.has(sid)) atStation.set(sid, []); atStation.get(sid).push(n); } return n; };
+      var nseg = 0;
+      lines.forEach(function (L, ix) {
+        var m = MODES[L.mode], fm = m.fareMult || 1, q;
+        for (q = 0; q < L.stations.length; q++) node(L.stations[q], ix);
+        for (q = 0; q < L.stations.length - 1; q++) {
+          var a = sMap.get(L.stations[q]), b = sMap.get(L.stations[q + 1]), km = edgeM(state, a, b, m.straight) / 1000, w = km / m.speed * 60 + m.dwellMin + (m.boardMin || 0), na = node(a.id, ix), nb = node(b.id, ix);
+          for (var d = 0; d < 2; d++) { var e = E.line.length; E.line.push(ix); E.seg.push(nseg); E.dir.push(d); E.kf.push(km * fm); if (d) adj[nb].push(na, w, e); else adj[na].push(nb, w, e); }
+          E.key.push(L.id + ':' + q); nseg++;
         }
-      }
-      if (wsum <= 0) return;
-      var nt = 0, scale = trips / wsum;
-      for (var n = 0; n < nn; n++) {
-        var sdI = jst[nearIdx[n]];
-        if (sdI < 0 || sdI === soI) continue;
-        if (acc[sdI] === 0) touched[nt++] = sdI;
-        acc[sdI] += nearW[n];
-      }
-      for (var u = 0; u < nt; u++) {
-        var sI = touched[u], key = so * OD_K + +stIds[sI];
-        od.set(key, (od.get(key) || 0) + acc[sI] * scale);
-        acc[sI] = 0;
-      }
-    });
+      });
+      atStation.forEach(function (l) { l.forEach(function (x) { l.forEach(function (y) { if (x !== y) adj[x].push(y, BAL.transferMin, -1); }); }); });
+      var walks = walkLinks(state, sMap, lines);
+      walks.forEach(function (wl) {
+        if (fx.closed[wl.a] || fx.closed[wl.b]) return;
+        var A = atStation.get(wl.a) || [], B = atStation.get(wl.b) || [], w = BAL.transferMin + wl.m / BAL.walkSpeed;
+        A.forEach(function (x) { B.forEach(function (y) { adj[x].push(y, w, -1); adj[y].push(x, w, -1); }); });
+      });
+      var NN = nodes.length, aS = new Int32Array(NN + 1), tot = 0; for (i = 0; i < NN; i++) { aS[i] = tot; tot += adj[i].length / 3; } aS[NN] = tot;
+      var aT = new Int32Array(tot), aW = new Float64Array(tot), aE = new Int32Array(tot); for (i = 0, k = 0; i < NN; i++) for (j = 0; j < adj[i].length; j += 3, k++) { aT[k] = adj[i][j]; aW[k] = adj[i][j + 1]; aE[k] = adj[i][j + 2]; }
+      var eL = Int32Array.from(E.line), eS = Int32Array.from(E.seg), eD = Int32Array.from(E.dir), eK = Float64Array.from(E.kf);
 
-    // long-distance trips between far-apart places (only between stations that are on the network)
-    (function () {
-      var popAt = new Map(), attrAt = new Map(), cells = new Map(), cellPx = BAL.longCellM / state.mpp;
-      state.blocks.forEach(function (b, i) {
-        var a = b.jobs + 0.3 * b.pop;
-        var key = Math.floor(b.x / cellPx) * 67108864 + Math.floor(b.y / cellPx), c = cells.get(key);
-        if (!c) { c = { x: 0, y: 0, w: 0 }; cells.set(key, c); }
-        c.x += b.x * a; c.y += b.y * a; c.w += a;
-        var st = homeStAir[i];
-        if (st !== null) { popAt.set(st, (popAt.get(st) || 0) + b.pop); attrAt.set(st, (attrAt.get(st) || 0) + a); }
-      });
-      if (popAt.size < 1 || attrAt.size < 2) return;
-      var far = [];
-      cells.forEach(function (c) { if (c.w > 0) far.push({ x: c.x / c.w, y: c.y / c.w, w: c.w }); });
-      function distM(ax, ay, bx, by) { return Math.hypot(wrapDx(ax - bx, state.wsz), ay - by) * mScale(state, (ay + by) / 2); }
-      popAt.forEach(function (pop, so) {
-        var a = sMap.get(so); if (!a) return;
-        var Z = 0;
-        var cut = LONG_CUT * BAL.longGravityM / mScale(state, a.y) * 1.2;   // v123: cells further than 10x the fall-off add under 0.005%: skipped before any maths
-        far.forEach(function (c) { if (c.x - a.x > cut || a.x - c.x > cut || c.y - a.y > cut || a.y - c.y > cut) return; var d = distM(a.x, a.y, c.x, c.y); if (d >= BAL.longMinM) Z += c.w * Math.exp(-d / BAL.longGravityM); });
-        if (Z <= 0) return;
-        var trips = pop * BAL.longRate * fx.demand;
-        attrAt.forEach(function (attr, sd) {
-          if (sd === so) return;
-          var b2 = sMap.get(sd); if (!b2) return;
-          var ddx = b2.x - a.x; if (ddx > cut || ddx < -cut) { ddx = wrapDx(ddx, state.wsz); if (ddx > cut || ddx < -cut) return; }   // v153: further than the cut-off (about 1,200 km) adds under 0.005%: skipped before the slow distance
-          if (b2.y - a.y > cut || a.y - b2.y > cut) return;
-          var d = distM(a.x, a.y, b2.x, b2.y);
-          if (d < BAL.longMinM) return;
-          var t = trips * attr * Math.exp(-d / BAL.longGravityM) / Z;
-          if (t <= 0) return;
-          var key = so * OD_K + sd;
-          od.set(key, (od.get(key) || 0) + t);
-        });
-      });
-    })();
-
-    // air travel: flights between airports, with their own (much longer) distance scale so a 1,500 km flight still has demand
-    (function () {
-      var airSt = new Set();
-      lines.forEach(function (L) { if (MODES[L.mode].straight) L.stations.forEach(function (sid) { airSt.add(sid); }); });
-      if (airSt.size < 2) return;
-      var popAt = new Map(), attrAt = new Map(), cells = new Map(), cellPx = BAL.longCellM * 4 / state.mpp;
-      state.blocks.forEach(function (b, i) {
-        var a = b.jobs + 0.3 * b.pop;
-        var key = Math.floor(b.x / cellPx) * 67108864 + Math.floor(b.y / cellPx), c = cells.get(key);
-        if (!c) { c = { x: 0, y: 0, w: 0 }; cells.set(key, c); }
-        c.x += b.x * a; c.y += b.y * a; c.w += a;
-        var st = homeStAir[i];
-        if (st !== null) popAt.set(st, (popAt.get(st) || 0) + b.pop);
-      });
-      var far = [];
-      cells.forEach(function (c) { if (c.w > 0) far.push({ x: c.x / c.w, y: c.y / c.w, w: c.w }); });
-      function distM(ax, ay, bx, by) { return Math.hypot(wrapDx(ax - bx, state.wsz), ay - by) * mScale(state, (ay + by) / 2); }   // v112: across 180° the short way
-      // an airport draws visitors to its whole metro area, not just the streets right around it
-      airSt.forEach(function (sid) {
-        var a = sMap.get(sid); if (!a) return;
-        var w = 0;
-        far.forEach(function (c) { if (distM(a.x, a.y, c.x, c.y) <= BAL.airMetroM) w += c.w; });
-        if (w > 0) attrAt.set(sid, w);
-      });
-      if (attrAt.size < 2) return;
-      popAt.forEach(function (pop, so) {
-        var a = sMap.get(so); if (!a) return;
-        var Z = 0;
-        far.forEach(function (c) { var d = distM(a.x, a.y, c.x, c.y); if (d >= BAL.airMinM) Z += c.w * Math.exp(-d / BAL.airGravityM); });
-        if (Z <= 0) return;
-        var trips = pop * BAL.airRate * fx.demand;
-        attrAt.forEach(function (attr, sd) {
-          if (sd === so) return;
-          var b2 = sMap.get(sd); if (!b2) return;
-          var d = distM(a.x, a.y, b2.x, b2.y);
-          if (d < BAL.airMinM) return;
-          var t = trips * attr * Math.exp(-d / BAL.airGravityM) / Z;
-          if (t <= 0) return;
-          var key = so * OD_K + sd;
-          od.set(key, (od.get(key) || 0) + t);
-        });
-      });
-    })();
-
-    // shortest paths from each origin station
-    var originCache = new Map();
-    function dijkstra(so) {
-      if (originCache.has(so)) return originCache.get(so);
-      var n = nodes.length, dist = new Array(n).fill(Infinity), prev = new Array(n).fill(-1), prevEdge = new Array(n).fill(null), done = new Uint8Array(n);
-      // v123: a binary heap instead of scanning every node for the nearest one (same shortest times, far fewer steps)
-      var hk = [], hv = [];
-      // ordered by time, then by node number: the same order the old scan took nodes in, so equal-time routes are chosen as before
-      function less(k1, v1, k2, v2) { return k1 < k2 || (k1 === k2 && v1 < v2); }
-      function push(key, v) { var i = hk.length; hk.push(key); hv.push(v); while (i > 0) { var pi = (i - 1) >> 1; if (!less(key, v, hk[pi], hv[pi])) break; hk[i] = hk[pi]; hv[i] = hv[pi]; i = pi; } hk[i] = key; hv[i] = v; }
-      function pop() {
-        var top = hv[0], lk = hk.pop(), lv = hv.pop(), m = hk.length;
-        if (m) { var i = 0; for (;;) { var l = 2 * i + 1, r = l + 1, ck = lk, cv = lv, c = -1; if (l < m && less(hk[l], hv[l], ck, cv)) { c = l; ck = hk[l]; cv = hv[l]; } if (r < m && less(hk[r], hv[r], ck, cv)) { c = r; } if (c < 0) break; hk[i] = hk[c]; hv[i] = hv[c]; i = c; } hk[i] = lk; hv[i] = lv; }
-        return top;
+      var near = nearestAll(state, blocks, reachList(state, sMap, undefined, true), reach), hG = near.g, hA = near.a, NS = reach.length;
+      var served = new Uint8Array(NB), cov = { pop: 0, jobs: 0, popReached: 0, jobsReached: 0, n: NB }, reachPop = 0, nearBy = {};
+      var spots = fx.spots.map(function (sp) { return { sp: sp, r: sp.r / mScale(state, sp.y) * 1.05 }; });
+      var nPop = new Float64Array(NS), nJob = new Float64Array(NS), popA = new Float64Array(NS), attrA = new Float64Array(NS), hasA = new Uint8Array(NS);
+      var D0c = BAL.gravityM / state.mpp, CELL = D0c * 1.5, MC = Math.max(1, D0c * 0.12), jAgg = new Map(), hAgg = new Map(), potential = 0, cellPx = BAL.longCellM / state.mpp, cells = new Map(), cellPx4 = cellPx * 4, cells4 = new Map();
+      var jx = [], jy = [], jw = [], js = [], hx = [], hy = [], ht = [], hs = [], TRD = BAL.tripRate * fx.demand, lf = NaN, fc = null, lf4 = NaN, fc4 = null;
+      for (i = 0; i < NB; i++) {
+        var b = blocks[i], pop = b.pop, jobs = b.jobs, g = hG[i], a = hA[i], sm = 1, x = b.x, y = b.y;
+        for (j = 0; j < spots.length; j++) { var Q = spots[j], sp = Q.sp; if (x - sp.x > Q.r || sp.x - x > Q.r || y - sp.y > Q.r || sp.y - y > Q.r) continue; if (Math.hypot(x - sp.x, y - sp.y) * mScale(state, y) <= sp.r) sm = Math.max(sm, sp.mult); }
+        cov.pop += pop; cov.jobs += jobs;
+        var at = jobs + 0.3 * pop;
+        if (a >= 0) { served[i] = 1; cov.popReached += pop; cov.jobsReached += jobs; reachPop += pop; popA[a] += pop; attrA[a] += at; hasA[a] = 1; }
+        if (g >= 0) { nPop[g] += pop; nJob[g] += jobs; }
+        var fk = Math.floor(x / cellPx) * 67108864 + Math.floor(y / cellPx); if (fk !== lf) { lf = fk; fc = cells.get(fk); if (!fc) cells.set(fk, fc = { x: 0, y: 0, w: 0 }); } fc.x += x * at; fc.y += y * at; fc.w += at;
+        fk = Math.floor(x / cellPx4) * 67108864 + Math.floor(y / cellPx4); if (fk !== lf4) { lf4 = fk; fc4 = cells4.get(fk); if (!fc4) cells4.set(fk, fc4 = { x: 0, y: 0, w: 0 }); } fc4.x += x * at; fc4.y += y * at; fc4.w += at;
+        var k1 = ((Math.floor(x / MC) + 200000) * 400009 + (Math.floor(y / MC) + 200000)) * (NS + 1) + g + 1, w1 = jobs * sm, t1 = pop * TRD * sm, z;
+        if (w1 > 0) { z = jAgg.get(k1); if (z === undefined) { jAgg.set(k1, z = jx.length); jx.push(0); jy.push(0); jw.push(0); js.push(g); } jx[z] += x * w1; jy[z] += y * w1; jw[z] += w1; }
+        potential += t1; if (g < 0) continue;
+        z = hAgg.get(k1); if (z === undefined) { hAgg.set(k1, z = hx.length); hx.push(0); hy.push(0); ht.push(0); hs.push(g); } hx[z] += x * t1; hy[z] += y * t1; ht[z] += t1;
       }
-      (atStation.get(so) || []).forEach(function (i) { dist[i] = BAL.waitMin; push(BAL.waitMin, i); });
-      while (hk.length) {
-        var du = hk[0], u = pop();
-        if (done[u] || du > dist[u]) continue;
-        done[u] = 1;
-        var list = adj[u];
-        for (var k = 0; k < list.length; k++) {
-          var e = list[k], nd = dist[u] + e.w;
-          if (nd < dist[e.to]) { dist[e.to] = nd; prev[e.to] = u; prevEdge[e.to] = e.edge; push(nd, e.to); }
+      for (i = 0; i < NS; i++) if (nPop[i] || nJob[i]) nearBy[reach[i].id] = [nPop[i], nJob[i]];
+      // jobs in squares, next to each other in memory
+      var NJ = jx.length, jc = new Map(), jl = []; for (i = 0; i < NJ; i++) { jx[i] /= jw[i]; jy[i] /= jw[i]; k = (Math.floor(jx[i] / CELL) + 200000) * 400009 + Math.floor(jy[i] / CELL) + 200000; z = jc.get(k); if (z) z.push(i); else { jc.set(k, z = [i]); jl.push(k); } }
+      var gx0 = new Float64Array(NJ), gy0 = new Float64Array(NJ), gw0 = new Float64Array(NJ), gs0 = new Int32Array(NJ), gp = new Map(), q0 = 0;
+      jl.forEach(function (kk) { var l = jc.get(kk), st = q0; for (var u = 0; u < l.length; u++, q0++) { gx0[q0] = jx[l[u]]; gy0[q0] = jy[l[u]]; gw0[q0] = jw[l[u]]; gs0[q0] = js[l[u]]; } gp.set(kk, st * 2097152 + q0); });
+      var homesOf = []; for (i = 0; i < NS; i++) homesOf.push([]); for (i = 0; i < hx.length; i++) if (ht[i] > 0) homesOf[hs[i]].push(i);
+
+      // metres per pixel halfway between two points, without any sine or logarithm: 1/cosh((na+nb)/2) from e^(na/2) and e^(nb/2)
+      var W = state.wsz, KM = W ? state.mpp / state.cos0 * 2 : state.mpp, half = function (yy) { return W ? Math.exp(Math.PI * (1 - 2 * (state.wy0 + yy) / W) / 2) : 1; };
+      var SX = new Float64Array(NS), SY = new Float64Array(NS), SH = new Float64Array(NS); for (i = 0; i < NS; i++) { SX[i] = reach[i].x; SY[i] = reach[i].y; SH[i] = half(SY[i]); }
+      function flat(cm) { var l = []; cm.forEach(function (c) { if (c.w > 0) l.push([c.x / c.w, c.y / c.w, c.w]); }); l.sort(function (u, v) { return u[0] - v[0]; }); var n = l.length, o = { n: n, x: new Float64Array(n), y: new Float64Array(n), w: new Float64Array(n), h: new Float64Array(n) }; for (var u = 0; u < n; u++) { o.x[u] = l[u][0]; o.y[u] = l[u][1]; o.w[u] = l[u][2]; o.h[u] = half(o.y[u]); } return o; }
+      function lower(arr, v) { var lo = 0, hi = arr.length; while (lo < hi) { var mid = (lo + hi) >> 1; if (arr[mid] < v) lo = mid + 1; else hi = mid; } return lo; }
+      function dist(ax, ay, ah, bx, by, bh) { var dx = ax - bx, dy = ay - by, e; if (!W) return Math.sqrt(dx * dx + dy * dy) * KM; if (dx > W / 2 || dx < -W / 2) dx -= W * Math.round(dx / W); e = ah * bh; return Math.sqrt(dx * dx + dy * dy) * KM / (e + 1 / e); }
+      var F = flat(cells), F4 = flat(cells4), nA = 0; for (i = 0; i < NS; i++) { if (hasA[i]) nA++; }
+      var air = [], airAt = [], airSet = new Set(); lines.forEach(function (L) { if (MODES[L.mode].straight) L.stations.forEach(function (sid) { airSet.add(sid); }); });
+      if (airSet.size >= 2) for (i = 0; i < NS; i++) if (airSet.has(reach[i].id)) { var sw = 0; for (j = 0; j < F4.n; j++) if (dist(SX[i], SY[i], SH[i], F4.x[j], F4.y[j], F4.h[j]) <= BAL.airMetroM) sw += F4.w[j]; if (sw > 0) { air.push(i); airAt.push(sw); } }
+      var row = new Float64Array(NS), acc = new Float64Array(NS), touched = new Int32Array(NS), trees = [], flow = new Float64Array(nseg * 2);
+      var dT = new Float64Array(NN), pv = new Int32Array(NN), pe = new Int32Array(NN), done = new Uint8Array(NN), ord = new Int32Array(NN), mark = new Int32Array(NN), nt = new Float64Array(NN), rides = new Int32Array(NN), hk = new Float64Array(tot + NN), hv = new Int32Array(tot + NN), hn = 0;
+      var eq, ei, ET = new Float64Array(6145); for (i = 0; i < 6145; i++) ET[i] = Math.exp(-i / 512); var LG = BAL.longGravityM, AG = BAL.airGravityM;
+      for (var so = 0; so < NS; so++) {   // one stop after another: everyday trips, long trips, flights, the quickest routes, and the trips put on them
+        var HL = homesOf[so], any = false; row.fill(0);
+        for (var hh = 0; hh < HL.length; hh++) {
+          var h = HL[hh], trips = ht[h], px = hx[h] / trips, py = hy[h] / trips, inv = mScale(state, py) / BAL.gravityM, cx = Math.floor(px / CELL), cy = Math.floor(py / CELL), wsum = 0, ntc = 0;
+          for (var gx = cx - 4; gx <= cx + 4; gx++) { var ex = gx * CELL > px ? gx * CELL - px : ((gx + 1) * CELL < px ? px - (gx + 1) * CELL : 0); for (var gy = cy - 4; gy <= cy + 4; gy++) {
+            var ey = gy * CELL > py ? gy * CELL - py : ((gy + 1) * CELL < py ? py - (gy + 1) * CELL : 0); if ((ex * ex + ey * ey) * inv * inv > 36) continue;
+            var rg = gp.get((gx + 200000) * 400009 + gy + 200000); if (rg === undefined) continue;
+            for (var u = Math.floor(rg / 2097152), ue = rg % 2097152; u < ue; u++) { var qx = px - gx0[u], qy = py - gy0[u], wv = gw0[u] * (eq = Math.sqrt(qx * qx + qy * qy) * inv * 512, eq < 6143 ? (ei = eq | 0, (eq = (eq - ei) / 512, ET[ei] * (1 - eq * (1 - eq / 2)))) : 0), si = gs0[u]; wsum += wv; if (si >= 0 && si !== so) { if (acc[si] === 0) touched[ntc++] = si; acc[si] += wv; } }
+          } }
+          if (wsum > 0) { any = true; for (u = 0; u < ntc; u++) { row[touched[u]] += acc[touched[u]] * trips / wsum; acc[touched[u]] = 0; } }
         }
+        if (hasA[so] && nA >= 2) {
+          var ax = SX[so], ay = SY[so], ah = SH[so], cut = LONG_CUT * LG / mScale(state, ay) * 1.2, Z = 0, d2;
+          for (u = lower(F.x, ax - cut), ue = F.n; u < ue && F.x[u] <= ax + cut; u++) { if (F.y[u] - ay > cut || ay - F.y[u] > cut) continue; d2 = dist(ax, ay, ah, F.x[u], F.y[u], F.h[u]); if (d2 >= BAL.longMinM) Z += F.w[u] * Math.exp(-d2 / LG); }
+          if (Z > 0) { var ltr = popA[so] * BAL.longRate * fx.demand / Z; if (ltr > 0) { any = true; for (j = 0; j < NS; j++) { if (!hasA[j] || j === so) continue; var ddx = SX[j] - ax, ddy = SY[j] - ay; if (ddy > cut || ddy < -cut) continue; if (ddx > cut || ddx < -cut) { ddx = wrapDx(ddx, W); if (ddx > cut || ddx < -cut) continue; } d2 = dist(ax, ay, ah, SX[j], SY[j], SH[j]); if (d2 >= BAL.longMinM) row[j] += ltr * attrA[j] * Math.exp(-d2 / LG); } } }
+          if (air.length >= 2) { Z = 0; for (u = 0; u < F4.n; u++) { d2 = dist(ax, ay, ah, F4.x[u], F4.y[u], F4.h[u]); if (d2 >= BAL.airMinM) Z += F4.w[u] * Math.exp(-d2 / AG); } if (Z > 0) { var atr = popA[so] * BAL.airRate * fx.demand / Z; for (u = 0; u < air.length; u++) { j = air[u]; if (j === so) continue; d2 = dist(ax, ay, ah, SX[j], SY[j], SH[j]); if (d2 >= BAL.airMinM) { row[j] += atr * airAt[u] * Math.exp(-d2 / AG); any = true; } } } }
+        }
+        if (!any) continue;
+        // quickest routes from here (same order as before for equal times: time, then node)
+        dT.fill(Infinity); done.fill(0); hn = 0; var on = 0, st0 = atStation.get(reach[so].id) || [];
+        for (u = 0; u < st0.length; u++) { dT[st0[u]] = BAL.waitMin; pv[st0[u]] = -1; pe[st0[u]] = -1; push(BAL.waitMin, st0[u]); }
+        while (hn) { var du = hk[0], v = pop1(); if (done[v] || du > dT[v]) continue; done[v] = 1; rides[v] = pv[v] < 0 ? 0 : rides[pv[v]] + (pe[v] >= 0 ? 1 : 0); ord[on++] = v; for (u = aS[v]; u < aS[v + 1]; u++) { var nd = du + aW[u], to = aT[u]; if (nd < dT[to]) { dT[to] = nd; pv[to] = v; pe[to] = aE[u]; push(nd, to); } } }
+        nt.fill(0); mark.fill(0); var cnt = 0;
+        for (j = 0; j < NS; j++) {
+          if (row[j] < MIN_OD_TRIPS) continue; var l2 = atStation.get(reach[j].id), bn = -1, bd = Infinity; if (!l2) continue; for (u = 0; u < l2.length; u++) if (dT[l2[u]] < bd) { bd = dT[l2[u]]; bn = l2[u]; }
+          if (bn < 0) continue; var dk1 = dist(SX[so], SY[so], SH[so], SX[j], SY[j], SH[j]) / 1000, ref = Math.min(dk1 * BAL.roadFactor / BAL.carKmh * 60 + BAL.carExtraMin, BAL.flyExtraMin + dk1 / BAL.flyKmh * 60);
+          if (bd + 2 * BAL.waitMin > BAL.maxDetour * ref || !rides[bn]) continue;
+          nt[bn] = row[j]; for (var c = bn; c >= 0 && !mark[c]; c = pv[c]) { mark[c] = 1; cnt++; }
+        }
+        // the part of the tree that is used: per place its stop (n), the place before it (p), the ride to it (e, -1 = a change or a walk) and the trips that end there (t)
+        if (cnt) { var tr = { so: reach[so].id, n: new Int32Array(cnt), p: new Int32Array(cnt), e: new Int32Array(cnt), t: new Float64Array(cnt) }, m2 = 0; for (u = 0; u < on; u++) { v = ord[u]; if (!mark[v]) continue; mark[v] = ++m2; tr.n[m2 - 1] = nodes[v]; tr.p[m2 - 1] = pv[v] < 0 ? -1 : mark[pv[v]] - 1; tr.e[m2 - 1] = pe[v]; nt[v] && (tr.t[m2 - 1] = nt[v]); }
+          var sub = tr.t.slice(); for (p = cnt - 1; p > 0; p--) { if (tr.p[p] < 0) continue; if (tr.e[p] >= 0) flow[eS[tr.e[p]] * 2 + eD[tr.e[p]]] += sub[p]; sub[tr.p[p]] += sub[p]; } trees.push(tr); }
       }
-      var res = { dist: dist, prev: prev, prevEdge: prevEdge };
-      originCache.set(so, res);
-      return res;
+      function push(key, vv) { var ii = hn++; while (ii > 0) { var pi = (ii - 1) >> 1; if (!(key < hk[pi] || (key === hk[pi] && vv < hv[pi]))) break; hk[ii] = hk[pi]; hv[ii] = hv[pi]; ii = pi; } hk[ii] = key; hv[ii] = vv; }
+      function pop1() { var top = hv[0]; hn--; if (hn) { var lk = hk[hn], lv = hv[hn], ii = 0; for (;;) { var l = 2 * ii + 1, r = l + 1, ck = lk, cv = lv, cc = -1; if (l < hn && (hk[l] < ck || (hk[l] === ck && hv[l] < cv))) { cc = l; ck = hk[l]; cv = hv[l]; } if (r < hn && (hk[r] < ck || (hk[r] === ck && hv[r] < cv))) cc = r; if (cc < 0) break; hk[ii] = hk[cc]; hv[ii] = hv[cc]; ii = cc; } hk[ii] = lk; hv[ii] = lv; } return top; }
+      C = netCache = { sig: sig, day: state.day, demand: fx.demand, reachPop: reachPop, gk: 1, walks: walks, potential: potential, served: served, cov: cov, near: nearBy, trees: trees, flow: flow, eL: eL, eS: eS, eD: eD, eK: eK, segKey: E.key, segLine: Int32Array.from(E.line.filter(function (x0, ii) { return !(ii & 1); })) };
     }
-
-    var routes = [];
-    var flows = new Map();
-    od.forEach(function (trips, key) {
-      // v123: pairs with under 0.01 trips a day are left out: on the day-1551 save they were 3 in 4 of the 615,000 pairs (long-distance
-      // and air demand join every station to every other) but 0.009% of the trips, and routing them was most of the calculation
-      if (trips < MIN_OD_TRIPS) return;
-      var sd = key % OD_K, so = (key - sd) / OD_K;
-      var res = dijkstra(so);
-      var bestNode = -1, bd = Infinity;
-      (atStation.get(sd) || []).forEach(function (i) { if (res.dist[i] < bd) { bd = res.dist[i]; bestNode = i; } });
-      if (bestNode < 0) return;
-      // v141: no absurd detours. A trip whose route through the network is more than maxDetour times slower than the realistic
-      // alternative (driving, or flying for long distances) is not made: nobody goes across Paris by way of London and Warsaw, or
-      // from Tel Aviv to Amman (111 km) on four flights. On the day-1705 save this removed 2.2% of trips and about 38% of profit.
-      var A1 = sMap.get(so), B1 = sMap.get(sd), dK1 = Math.hypot(wrapDx(A1.x - B1.x, state.wsz), A1.y - B1.y) * mScale(state, (A1.y + B1.y) / 2) / 1000;
-      var ref1 = Math.min(dK1 * BAL.roadFactor / BAL.carKmh * 60 + BAL.carExtraMin, BAL.flyExtraMin + dK1 / BAL.flyKmh * 60);
-      if (bd + 2 * BAL.waitMin > BAL.maxDetour * ref1) return;
-      var edges = [];
-      for (var c = bestNode; res.prev[c] >= 0; c = res.prev[c]) if (res.prevEdge[c]) edges.push(res.prevEdge[c]);
-      edges.reverse();
-      if (!edges.length) return;
-      routes.push({ so: so, sd: sd, trips: trips, edges: edges });
-      edges.forEach(function (e) {
-        var F = e.fl;   // v183: looked up by its text name only once per stretch
-        if (!F) { var k = e.lid + ':' + e.i; F = flows.get(k); if (!F) flows.set(k, F = [0, 0]); e.fl = F; }
-        F[e.dir] += trips;
-      });
-    });
-
-    var reachPop = 0; for (var rq = 0; rq < NB; rq++) if (served[rq]) reachPop += state.blocks[rq].pop;
-    netCache = { sig: sig, day: state.day, demand: fx.demand, reachPop: reachPop, gk: 1, walks: walks, homeSt: homeSt, potential: potential, routes: routes, flows: flows, served: served, cov: cov };
-    }   // end of the part that v123 reuses
-    var ratio = new Map();
-    flows.forEach(function (f, k) {
-      var lid = +k.split(':')[0];
-      var cap = lineInfo.get(lid).peakCap;
-      var peak = Math.max(f[0], f[1]) * dk * BAL.peakShare;
-      ratio.set(k, cap > 0 ? peak / cap : 99);
-    });
-
-    var stats = { lines: {}, riders: 0, revenue: 0, cost: 0, profit: 0, waiting: {}, potentialTrips: potential, edgeLoad: {}, from: {}, to: {}, near: {} };
-    for (var nb0 = 0; nb0 < NB; nb0++) { var hs0 = homeSt[nb0]; if (hs0 === null) continue; var nr = stats.near[hs0] || (stats.near[hs0] = [0, 0]); nr[0] += state.blocks[nb0].pop; nr[1] += state.blocks[nb0].jobs; }   // v86: residents and jobs whose nearest stop (on the ground) is this one
-    lines.forEach(function (L) {
-      var m = MODES[L.mode], info = lineInfo.get(L.id), sh = sharedWithParent(state, L);
-      // v85: a branch does not pay again for the track and platforms it shares with its main line
-      var cost = (L.vehicles * vehDay(L) + Math.max(0, info.lenKm - sh.km) * m.maintKmDay) * fx.cost + Math.max(0, L.stations.length - sh.stops) * (m.platDay || BAL.platformDay);
-      stats.lines[L.id] = { riders: 0, revenue: 0, cost: cost, profit: 0, load: 0 };
-    });
-    state.lines.forEach(function (L) {
-      if (stats.lines[L.id] !== undefined) return;
-      var idle = 0;
-      if (L.stations.length >= 2 && fx.strike[L.id]) idle = MODES[L.mode].maintKmDay * lineLenM(state, L, sMap) / 1000 * fx.cost + L.stations.length * (MODES[L.mode].platDay || BAL.platformDay);   // on strike: only track and stops cost money
-      stats.lines[L.id] = { riders: 0, revenue: 0, cost: idle, profit: 0, load: 0, strike: !!(L.stations.length >= 2 && fx.strike[L.id]) };
-    });
-    ratio.forEach(function (r, k) {
-      stats.edgeLoad[k] = r;
-      var lid = +k.split(':')[0];
-      stats.lines[lid].load = Math.max(stats.lines[lid].load, r);
-    });
-
-    // v153: each step of a route keeps its key, fare multiplier and today's crowding on itself (the same step objects are shared by many
-    // routes), so this loop no longer builds text keys and looks things up for every step of every route
-    var stamp = ++ratioStamp;
-    routes.forEach(function (rt) {
-      var frac = 1, km = 0, E = rt.edges, j, e;
-      for (j = 0; j < E.length; j++) {
-        e = E[j];
-        if (e._st !== stamp) { if (e._k === undefined) e._k = e.lid + ':' + e.i; e._r = ratio.get(e._k) || 0; e._fm = MODES[lineInfo.get(e.lid).line.mode].fareMult || 1; e._st = stamp; }
-        if (e._r > 1 && 1 / e._r < frac) frac = 1 / e._r;
-        km += e.km * e._fm;   // fareMult: air fares per km are far lower than ground fares in this game
+    var eL2 = C.eL, eS2 = C.eS, eK2 = C.eK, NSg = C.segKey.length, ratio = new Float64Array(NSg), inv1 = new Float64Array(NSg), edgeLoad = {}, load = new Float64Array(NLn), revL = new Float64Array(NLn), ridL = new Float64Array(NLn);
+    for (i = 0; i < NSg; i++) { var f0 = C.flow[2 * i], f1 = C.flow[2 * i + 1]; inv1[i] = 1; if (!(f0 > 0 || f1 > 0)) continue; var li = C.segLine[i], r0 = cap[li] > 0 ? Math.max(f0, f1) * dk * BAL.peakShare / cap[li] : 99; ratio[i] = r0; inv1[i] = r0 > 1 ? 1 / r0 : 1; edgeLoad[C.segKey[i]] = r0; if (r0 > load[li]) load[li] = r0; }
+    var stats = { lines: {}, riders: 0, revenue: 0, cost: 0, profit: 0, waiting: {}, potentialTrips: C.potential * dk, edgeLoad: edgeLoad, from: {}, to: {}, near: C.near }, captured = 0;
+    var mx = 0; C.trees.forEach(function (t) { if (t.n.length > mx) mx = t.n.length; }); var fr = new Float64Array(mx), kms = new Float64Array(mx), lst = new Int32Array(mx), RV = new Float64Array(mx), RD = new Float64Array(mx), toS = new Map();
+    C.trees.forEach(function (T) {   // outwards: the tightest place on the way and the fare; then back: everyone's fare and rides added to each line
+      var n = T.n.length, from = 0, wait = 0, e, pr;
+      for (p = 0; p < n; p++) {
+        pr = T.p[p]; e = T.e[p]; if (pr < 0) { fr[p] = 1; kms[p] = 0; lst[p] = -1; } else { fr[p] = fr[pr]; kms[p] = kms[pr]; lst[p] = lst[pr]; }
+        if (e >= 0) { var v1 = inv1[eS2[e]]; if (v1 < fr[p]) fr[p] = v1; kms[p] += eK2[e]; lst[p] = eL2[e]; }
+        var tq = T.t[p]; if (tq > 0) { var cr = tq * dk * fr[p], rv = cr * 2 * (BAL.fareBase + BAL.fareKm * kms[p]) * fx.fare; captured += cr; RV[p] = rv / kms[p]; RD[p] = cr * 2; stats.revenue += rv; from += cr * 2; toS.set(T.n[p], (toS.get(T.n[p]) || 0) + cr * 2); var lo2 = tq * dk - cr; if (lo2 > 0) wait += lo2; } else { RV[p] = 0; RD[p] = 0; }
       }
-      var carried = rt.trips * dk * frac;
-      captured += carried;
-      var revenue = carried * 2 * (BAL.fareBase + BAL.fareKm * km) * fx.fare;
-      var prevLid = null;
-      for (j = 0; j < E.length; j++) {
-        e = E[j];
-        var ls = stats.lines[e.lid];
-        ls.revenue += revenue * (e.km * e._fm / km);   // v102: share by fare-km, like the fare itself (flights showed up to 5x their real revenue)
-        if (e.lid !== prevLid) ls.riders += carried * 2;
-        prevLid = e.lid;
-      }
-      stats.riders += carried * 2;
-      stats.revenue += revenue;
-      stats.from[rt.so] = (stats.from[rt.so] || 0) + carried * 2;   // v86: for city pages
-      stats.to[rt.sd] = (stats.to[rt.sd] || 0) + carried * 2;
-      var lost = rt.trips * dk - carried;
-      if (lost > 0) stats.waiting[rt.so] = (stats.waiting[rt.so] || 0) + lost;
+      for (p = n - 1; p > 0; p--) { pr = T.p[p]; if (pr < 0) continue; e = T.e[p]; if (e >= 0) { li = eL2[e]; revL[li] += RV[p] * eK2[e]; if (lst[pr] !== li) ridL[li] += RD[p]; } RV[pr] += RV[p]; RD[pr] += RD[p]; }
+      stats.riders += from; stats.from[T.so] = from; if (wait > 0) stats.waiting[T.so] = wait;
     });
-
-    Object.keys(stats.lines).forEach(function (id) {
-      var ls = stats.lines[id];
-      ls.profit = ls.revenue - ls.cost;
-      stats.cost += ls.cost;
-    });
-    stats.cost += state.stations.length * BAL.stationDay;
-    stats.profit = stats.revenue - stats.cost;
-    stats.captured = captured;
-    stats.cov = cov;   // v127: people and jobs within reach of a stop (S.coverage), for the goals and Stats
-    try { Object.defineProperty(stats, '_served', { value: served, enumerable: false, configurable: true }); } catch (e) { /* ignore */ }
-    stats.walk = walks;
-    stats._day = state.day; stats._nb = state.blocks.length; stats._nl = state.lines.length;
+    toS.forEach(function (v, id) { stats.to[id] = v; });
+    lines.forEach(function (L, ix) { var m = MODES[L.mode], sh = sharedWithParent(state, L), cost = (L.vehicles * vehDay(L) + Math.max(0, lenKm[ix] - sh.km) * m.maintKmDay) * fx.cost + Math.max(0, L.stations.length - sh.stops) * (m.platDay || BAL.platformDay); stats.lines[L.id] = { riders: ridL[ix], revenue: revL[ix], cost: cost, profit: revL[ix] - cost, load: load[ix] }; });
+    state.lines.forEach(function (L) { if (stats.lines[L.id] !== undefined) return; var idle = 0; if (L.stations.length >= 2 && fx.strike[L.id]) idle = MODES[L.mode].maintKmDay * lineLenM(state, L, sMap) / 1000 * fx.cost + L.stations.length * (MODES[L.mode].platDay || BAL.platformDay); stats.lines[L.id] = { riders: 0, revenue: 0, cost: idle, profit: -idle, load: 0, strike: !!(L.stations.length >= 2 && fx.strike[L.id]) }; });
+    Object.keys(stats.lines).forEach(function (id) { stats.cost += stats.lines[id].cost; });
+    stats.cost += state.stations.length * BAL.stationDay; stats.profit = stats.revenue - stats.cost; stats.captured = captured; stats.cov = C.cov;
+    Object.defineProperty(stats, '_served', { value: C.served, enumerable: false, configurable: true }); stats.walk = C.walks; stats._day = state.day; stats._nb = NB; stats._nl = state.lines.length;
     return stats;
   }
 
@@ -717,22 +494,26 @@
     if (fx.strike[L.id]) return { why: 'strike' };
     var lines = state.lines.filter(function (l) { return l.stations.length >= 2 && !fx.strike[l.id]; });
     if (!netCache || netCache.day !== state.day && !(state.day > netCache.day && state.day - netCache.day < FULL_EVERY) || netCache.sig !== netSig(state, fx, lines, sMap)) computeNetwork(state);
-    var C = netCache, m = MODES[L.mode], capOf = {}, byId = {};
-    lines.forEach(function (l) { byId[l.id] = l; capOf[l.id] = peakCapacity(state, l, sMap); });
+    var C = netCache, m = MODES[L.mode], capOf = {};
+    lines.forEach(function (l) { capOf[l.id] = peakCapacity(state, l, sMap); });
     var sh = sharedWithParent(state, L), rt = roundTripHours(state, L, sMap);
     var fixed = Math.max(0, lineLenM(state, L, sMap) / 1000 - sh.km) * m.maintKmDay + Math.max(0, L.stations.length - sh.stops) * (m.platDay || BAL.platformDay);
-    var mine = C.routes.filter(function (r) { return r.edges.some(function (e) { return e.lid === L.id; }); });
+    // v198: the trips over this line, from the trees of routes: per trip the tightest place on other lines (ro), the busiest one on this line (pf), and the fare
+    var mine = [], me = lines.indexOf(L), ns = C.segKey.length, sr = new Float64Array(ns), sp = new Float64Array(ns), si, zero = new Uint8Array(ns);
+    for (si = 0; si < ns; si++) { var pk0 = Math.max(C.flow[2 * si], C.flow[2 * si + 1]) * BAL.peakShare, ln = C.segLine[si], cp0 = capOf[lines[ln].id]; if (ln === me) sp[si] = pk0; else if (cp0 > 0) sr[si] = pk0 / cp0; else zero[si] = 1; }
+    C.trees.forEach(function (T) {
+      var n = T.n.length, ro = new Float64Array(n), pf = new Float64Array(n), z = new Uint8Array(n), km = new Float64Array(n), own = new Float64Array(n);
+      for (var p = 0; p < n; p++) {
+        var q = T.p[p], e = T.e[p]; if (q >= 0) { ro[p] = ro[q]; pf[p] = pf[q]; z[p] = z[q]; km[p] = km[q]; own[p] = own[q]; }
+        if (e >= 0) { var g = C.eS[e]; km[p] += C.eK[e]; if (C.eL[e] === me) { own[p] += C.eK[e]; if (sp[g] > pf[p]) pf[p] = sp[g]; } else { if (sr[g] > ro[p]) ro[p] = sr[g]; if (zero[g]) z[p] = 1; } }
+        if (T.t[p] > 0 && own[p] > 0) mine.push({ trips: T.t[p], ro: ro[p], pf: pf[p], z: z[p], km: km[p], own: own[p] });
+      }
+    });
     /* per season: riders and money of each route grow with this line's places up to T, where another line or the demand is the limit */
     var W = demands.map(function (dem) {
       var d = dem / C.demand * C.gk, rows = mine.map(function (r) {
-        var f = 1, pf = 0, km = 0, own = 0;
-        r.edges.forEach(function (e) {
-          var peak = Math.max(e.fl[0], e.fl[1]) * d * BAL.peakShare, w = e.km * (MODES[byId[e.lid].mode].fareMult || 1);
-          km += w;
-          if (e.lid === L.id) { own += w; if (peak > pf) pf = peak; } else { var c = capOf[e.lid]; f = Math.min(f, c > 0 ? c / peak : 1 / 99); }
-        });
-        var all = r.trips * d * 2 * (BAL.fareBase + BAL.fareKm * km);
-        return { t: f * pf, f: f, pf: pf, all: all, own: all * own / km };
+        var f = Math.min(1, r.z ? 1 / 99 : 1, r.ro > 0 ? 1 / (r.ro * d) : 1), pf = r.pf * d, all = r.trips * d * 2 * (BAL.fareBase + BAL.fareKm * r.km);
+        return { t: f * pf, f: f, pf: pf, all: all, own: all * r.own / r.km };
       }).sort(function (a, b) { return a.t - b.t; });
       var n = rows.length, A = new Float64Array(n + 1), B = new Float64Array(n + 1), AO = new Float64Array(n + 1), BO = new Float64Array(n + 1), pk = 0;
       for (var i = 0; i < n; i++) { A[i + 1] = A[i] + rows[i].all * rows[i].f; AO[i + 1] = AO[i] + rows[i].own * rows[i].f; if (rows[i].pf > pk) pk = rows[i].pf; }

@@ -48,6 +48,7 @@ button { font-family: inherit; color: inherit; }
 .dockbtn[aria-pressed="true"] { background: #F2F2F2; color: #25272A; border-color: #F2F2F2; }
 
 .sheet { position: absolute; z-index: 11; left: 8px; right: 8px; bottom: calc(var(--safe-b) + 100px); max-height: 50vh; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 18px; }
+.sheet a { color: #8CB8FF; }   /* v198: links in the panels were the browser's dark blue */
 .shead { display: flex; align-items: center; gap: 8px; }
 .stitle { flex: 1; min-width: 0; }
 .stitle h2 { margin: 0; font-size: 20px; display: flex; align-items: center; gap: 8px; }
