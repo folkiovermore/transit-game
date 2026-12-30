@@ -1634,9 +1634,26 @@
     var slim = {};
     Object.keys(st).forEach(function (k) { if (!CALC_SKIP[k]) slim[k] = st[k]; });
     msg.seq = seq; msg.state = slim;
-    calc.timer = setTimeout(function () { if (calc.busy) calcFallback(); }, 25000);
+    calcWatch(seq, 0);
     try { calc.w.postMessage(msg, [a.buffer]); }
     catch (e) { calcFallback(); }
+  }
+  /* v195: a big world on a slow phone may need more than the 25 s the worker used to get; after that everything was calculated on the page, which froze the map every time
+     until the game was opened again. Now it gets CALC_WAIT seconds of running time (a phone or laptop that was asleep does not count), and one that is
+     really stuck is started again, twice at most, before the page takes over. */
+  var CALC_WAIT = 180;
+  function calcWatch(seq, s) {
+    clearTimeout(calc.timer);
+    calc.timer = setTimeout(function () {
+      if (!calc.busy || seq !== calc.seq) return;
+      if (s + 5 < CALC_WAIT) { calcWatch(seq, s + 5); return; }
+      calc.stuck = (calc.stuck || 0) + 1;
+      if (calc.stuck > 2) { calcFallback(); return; }
+      try { calc.w.terminate(); } catch (e) { /* ignore */ }
+      calc.w = null; calc.ok = false; calc.sync = null; calc.busy = false; initCalc();
+      if (!calc.ok) { calcFallback(); return; }
+      if (calc.growing) calc.again = true; else { calc.again = false; sendCalc(); }   // homes still growing here: asked again when that is done
+    }, 5000);
   }
   function calcFallback() {   // the worker is not usable: from now on calculate here
     clearTimeout(calc.timer);
@@ -1652,7 +1669,7 @@
     if (d.sum !== undefined) sumCheck(d.seq, d.sum);
     if (calc.forState !== state) { calc.cbs = []; if (calc.again && state && !calc.growing) { calc.again = false; sendCalc(); } return; }
     if (d.error) { calcFallback(); return; }
-    calc.lastMs = d.ms;
+    calc.lastMs = d.ms; calc.stuck = 0;
     if (calc.again && !calc.growing) { calc.again = false; sendCalc(); return; }   // something changed while it was working: do it again with the latest network
     state.stats = d.stats;
     try { Object.defineProperty(state.stats, '_seq', { value: d.seq, enumerable: false, configurable: true }); } catch (e) { /* ignore */ }
@@ -1732,32 +1749,32 @@
     var achs = events.filter(function (e) { return e.type === 'ach'; });
     if (achs.length > 2) {   // v83: many at once (for example after an update adds new badges): one message instead of a pile
       events = events.filter(function (e) { return e.type !== 'ach'; });
-      toast('🏆 ' + achs.length + ' new achievements: ' + achs.slice(0, 4).map(function (e) { return e.ach.title; }).join(', ') + (achs.length > 4 ? ' and more' : '') + '. See Goals > Achievements.', 7000);
+      say('🏆 ' + achs.length + ' new achievements: ' + achs.slice(0, 4).map(function (e) { return e.ach.title; }).join(', ') + (achs.length > 4 ? ' and more' : '') + '. See Goals > Achievements.', 7000);
     }
     var steps = events.filter(function (e) { return e.type === 'jStep'; });
     if (steps.length > 1) {   // v181: one new line finished several legs of the journey: say all of them, not only the last
       events = events.filter(function (e) { return e.type !== 'jStep'; });
       var sj = steps[0].jour, sn = steps.map(function (e) { return e.city.n; }), sl = sn.pop();
-var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! That joins up ' + sn.concat(sl).join(' and ').replace(/ and (?=.* and )/g, ', ') + ' too, so ' + steps.length + ' legs are done: +' + fmt(sj.stepReward * steps.length) + '. Next: ' + sj.cities[sj.cities.indexOf(steps[steps.length - 1].city) + 1].n + '.', 8000);
+      var first = sn.shift(); say('🧭 Journey: you reached ' + (first || sl) + '! That joins up ' + sn.concat(sl).join(' and ').replace(/ and (?=.* and )/g, ', ') + ' too, so ' + steps.length + ' legs are done: +' + fmt(sj.stepReward * steps.length) + '. Next: ' + sj.cities[sj.cities.indexOf(steps[steps.length - 1].city) + 1].n + '.', 8000);
     }
     events.forEach(function (ev) {
-      if (ev.type === 'unlock') toast(MODES[ev.mode].name + ' unlocked!', 4200);
+      if (ev.type === 'unlock') say(MODES[ev.mode].name + ' unlocked!', 4200);
       else if (ev.type === 'over') showOver();
-      else if (ev.type === 'goal') toast('Goal done: ' + ev.goal.title + '. +' + fmt(ev.goal.reward), 5200);
-      else if (ev.type === 'tourShow') toast(ev.ok ? '🎸 Sold out in ' + ev.city + '!' + (ev.next ? ' Next show: ' + ev.next.n + ', day ' + ev.next.day + '.' : '') : 'The band could not reach ' + ev.city + ', so that show is off.' + (ev.next ? ' Next: ' + ev.next.n + ', day ' + ev.next.day + '.' : ''), 5200);
-      else if (ev.type === 'goalExpired') toast((ev.goal.key === 'tour' ? 'The tour is over, no shows played: ' : 'Contract ran out: ') + ev.goal.title, 4200);
-      else if (ev.type === 'goalRetired') toast('Goal missed after 90 days: ' + ev.goal.title + '. A new one takes its place.', 4800);
-      else if (ev.type === 'event') toast((ev.event.good ? 'Good news: ' : 'Trouble: ') + ev.event.title, 5200);
-      else if (ev.type === 'eventEnd') toast('Over: ' + ev.event.title, 3000);
-      else if (ev.type === 'reqNew') { pumpReqNames(); toast('🏛 New request from ' + ev.req.town + ': ' + (ev.req.type === 'link' ? 'a big contract to ' + (ev.req.dbName || 'a city far away') + ', ' + ev.req.km + ' km' : ev.req.type === 'ferry' ? 'a ferry to ' + ev.req.place : ev.req.type === 'stlink' ? 'join ' + ev.req.place + ' and ' + ev.req.toName : ev.req.type === 'feeder' ? 'a local line for ' + ev.req.place : ev.req.type === 'twin' ? 'twin towns with ' + ev.req.place + ', ' + ev.req.km + ' km' : ev.req.type === 'outing' ? 'an easy day out at ' + ev.req.place : ev.req.type === 'poi' ? ev.req.place + ' needs a stop' : ev.req.type === 'airport' ? 'join it to its airport, ' + ev.req.place : ev.req.type === 'border' ? (ev.req.dbName || 'a town') + ' across the border wants a link' : ev.req.type === 'fresh' ? 'it wants lines of its own' : ev.req.type === 'area' ? 'a neighbourhood wants a stop' : 'a town nearby wants a link') + '. See Goals › Requests.', 5200); }
-      else if (ev.type === 'jNew') toast('🧭 A new journey: ' + ev.jour.cities.map(function (c) { return c.n; }).join(' → ') + '. See Goals › Requests.', 6000);
-      else if (ev.type === 'jStep') toast('🧭 Journey: you reached ' + ev.city.n + '! +' + fmt(ev.jour.stepReward) + '. Next: ' + ev.jour.cities[ev.jour.cities.indexOf(ev.city) + 1].n + '.', 6000);
-      else if (ev.type === 'jDone') toast('🧭 Journey complete: ' + ev.jour.cities.map(function (c) { return c.n; }).join(' → ') + '! +' + fmt(ev.jour.reward), 7000);
-      else if (ev.type === 'reqDone') toast('🏛 ' + ev.req.town + ' is pleased: ' + (ev.req.place || 'the request') + ' is connected. +' + fmt(ev.req.reward), 5200);
-      else if (ev.type === 'reqWithdrawn') toast('🏛 ' + ev.req.town + ' withdrew its request for ' + (ev.req.place || 'a link') + ': it is part of a bigger city. No mood lost.', 5200);
-      else if (ev.type === 'reqMissed') toast('🏛 ' + ev.req.town + ' is disappointed: ' + (ev.req.place || 'the request') + ' was not connected in time', 5200);
-      else if (ev.type === 'ach') toast('🏆 Achievement: ' + ev.ach.title + ' ' + ev.ach.icon, 5200);
-      else if (ev.type === 'achBulk') toast('🏆 ' + ev.count + ' achievements unlocked from your progress so far. See Goals > Achievements.', 6500);
+      else if (ev.type === 'goal') say('Goal done: ' + ev.goal.title + '. +' + fmt(ev.goal.reward), 5200);
+      else if (ev.type === 'tourShow') say(ev.ok ? '🎸 Sold out in ' + ev.city + '!' + (ev.next ? ' Next show: ' + ev.next.n + ', day ' + ev.next.day + '.' : '') : 'The band could not reach ' + ev.city + ', so that show is off.' + (ev.next ? ' Next: ' + ev.next.n + ', day ' + ev.next.day + '.' : ''), 5200);
+      else if (ev.type === 'goalExpired') say((ev.goal.key === 'tour' ? 'The tour is over, no shows played: ' : 'Contract ran out: ') + ev.goal.title, 4200);
+      else if (ev.type === 'goalRetired') say('Goal missed after 90 days: ' + ev.goal.title + '. A new one takes its place.', 4800);
+      else if (ev.type === 'event') say((ev.event.good ? 'Good news: ' : 'Trouble: ') + ev.event.title, 5200);
+      else if (ev.type === 'eventEnd') say('Over: ' + ev.event.title, 3000);
+      else if (ev.type === 'reqNew') { pumpReqNames(); say('🏛 New request from ' + ev.req.town + ': ' + (ev.req.type === 'link' ? 'a big contract to ' + (ev.req.dbName || 'a city far away') + ', ' + ev.req.km + ' km' : ev.req.type === 'ferry' ? 'a ferry to ' + ev.req.place : ev.req.type === 'stlink' ? 'join ' + ev.req.place + ' and ' + ev.req.toName : ev.req.type === 'feeder' ? 'a local line for ' + ev.req.place : ev.req.type === 'twin' ? 'twin towns with ' + ev.req.place + ', ' + ev.req.km + ' km' : ev.req.type === 'outing' ? 'an easy day out at ' + ev.req.place : ev.req.type === 'poi' ? ev.req.place + ' needs a stop' : ev.req.type === 'airport' ? 'join it to its airport, ' + ev.req.place : ev.req.type === 'border' ? (ev.req.dbName || 'a town') + ' across the border wants a link' : ev.req.type === 'fresh' ? 'it wants lines of its own' : ev.req.type === 'area' ? 'a neighbourhood wants a stop' : 'a town nearby wants a link') + '. See Goals › Requests.', 5200); }
+      else if (ev.type === 'jNew') say('🧭 A new journey: ' + ev.jour.cities.map(function (c) { return c.n; }).join(' → ') + '. See Goals › Requests.', 6000);
+      else if (ev.type === 'jStep') say('🧭 Journey: you reached ' + ev.city.n + '! +' + fmt(ev.jour.stepReward) + '. Next: ' + ev.jour.cities[ev.jour.cities.indexOf(ev.city) + 1].n + '.', 6000);
+      else if (ev.type === 'jDone') say('🧭 Journey complete: ' + ev.jour.cities.map(function (c) { return c.n; }).join(' → ') + '! +' + fmt(ev.jour.reward), 7000);
+      else if (ev.type === 'reqDone') say('🏛 ' + ev.req.town + ' is pleased: ' + (ev.req.place || 'the request') + ' is connected. +' + fmt(ev.req.reward), 5200);
+      else if (ev.type === 'reqWithdrawn') say('🏛 ' + ev.req.town + ' withdrew its request for ' + (ev.req.place || 'a link') + ': it is part of a bigger city. No mood lost.', 5200);
+      else if (ev.type === 'reqMissed') say('🏛 ' + ev.req.town + ' is disappointed: ' + (ev.req.place || 'the request') + ' was not connected in time', 5200);
+      else if (ev.type === 'ach') say('🏆 Achievement: ' + ev.ach.title + ' ' + ev.ach.icon, 5200);
+      else if (ev.type === 'achBulk') say('🏆 ' + ev.count + ' achievements unlocked from your progress so far. See Goals > Achievements.', 6500);
     });
     if (ui.sheet === 'goals') renderSheet();
   }
@@ -1832,8 +1849,20 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
 
   var toastTimer = null;
   function toast(msg, ms) {
+    if (toastNow && performance.now() - toastNow.at < 1500) sayQ.unshift(toastNow);   // news that was hardly on screen comes back after this
+    toastNow = null; showToast(msg, ms || 2400);
+  }
+  function showToast(msg, ms) {
     var t = $('toast'); t.textContent = msg; t.className = 'toast show';
-    clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.className = 'toast'; }, ms || 2400);
+    clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.className = 'toast'; toastTimer = null; toastNow = null; nextSay(); }, ms);
+  }
+  /* v195: news (goals, requests, events, badges) waits its turn; several on one day used to replace each other, so only the last was seen. An answer to something you do
+     (toast) is still shown at once. */
+  var sayQ = [], toastNow = null;
+  function say(msg, ms) { sayQ.push({ msg: msg, ms: ms }); if (sayQ.length > 12) sayQ.shift(); if (!toastTimer) nextSay(); }
+  function nextSay() {
+    var q = sayQ.shift(); if (!q) return;
+    q.at = performance.now(); toastNow = q; showToast(q.msg, sayQ.length ? Math.min(q.ms || 4000, 3800) : q.ms || 4000);
   }
 
   /* ---------- sheet ---------- */
@@ -2528,10 +2557,12 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
     });
   }
 
+  function viewNow() { var c = map.getCenter(); return { lat: c.lat, lng: c.lng, zoom: map.getZoom() }; }
   function exportSave() {
-    (state ? save() : Promise.resolve()).then(function () { return Store.get('main'); }).then(function (raw) {
+    // v195: when the browser would not store the game, the stored copy is an older one: the backup is then made from the game as it is now
+    (state ? save() : Promise.resolve()).then(function () { return state && saveFailed ? JSON.stringify(packData({ state: state, view: viewNow(), dayProg: ui.dayProg, savedAt: Date.now() })) : Store.get('main'); }).then(function (raw) {
       if (!raw) return toast('Nothing to back up yet.');
-      var day = 0; try { day = JSON.parse(raw).state.day; } catch (e) { /* ignore */ }
+      var day = state ? state.day : 0; if (!state) try { day = JSON.parse(raw).state.day; } catch (e) { /* ignore */ }
       return gzipText(raw).then(function (gz) {
         var url = URL.createObjectURL(gz || new Blob([raw], { type: 'application/json' }));
         var a = document.createElement('a');
@@ -3014,7 +3045,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
     if (!calc.ok) { f(S.planLine(state, L.id, dem)); return; }
     Object.keys(state).forEach(function (k) { if (!CALC_SKIP[k]) slim[k] = state[k]; });
     planCb = { id: id, f: f };
-    setTimeout(function () { if (planCb && planCb.id === id) { planCb = null; f(null); } }, 25000);
+    setTimeout(function () { if (planCb && planCb.id === id) { planCb = null; f(null); } }, 90000);
     try { calc.w.postMessage({ plan: id, line: L.id, demands: dem, state: slim }); } catch (e) { planCb = null; f(null); }
   }
   function fixLine(id) {
@@ -3186,7 +3217,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
     if (kids.length) h += '<p class="muted small">Branches: ' + kids.map(function (o) { return '<a href="#" data-act="gotoline" data-id="' + o.id + '">' + lineName(o) + '</a>'; }).join(', ') + '</p>';
     h += '<div class="btnrow"><button type="button" class="btn primary" data-act="edit">Add stops</button>' +
       (L.stations.length >= 2 ? '<button type="button" class="btn" data-act="insert">Insert a stop</button>' : '') +
-      (S.isLoop(L) ? '<button type="button" class="btn" data-act="openloop">Open the loop</button>' : '<button type="button" class="btn" data-act="undo">Undo last stop</button>') +
+      (S.isLoop(L) ? '<button type="button" class="btn" data-act="openloop">Open the loop</button>' : '<button type="button" class="btn" data-act="undostop"' + (L.stations.length ? '' : ' disabled') + '>Undo last stop</button>') +
       '<button type="button" class="btn" data-act="rename">Rename</button>' +
       '<button type="button" class="btn" data-act="colour">Colour</button>' +
       (L.branchOf ? '' : '<button type="button" class="btn" data-act="reverse">Reverse</button>') +
@@ -3313,7 +3344,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
       case 'newline': ui.sheet = 'newline'; renderSheet(); break;
       case 'export': exportSave(); break;
       case 'import': $('importFile').click(); break;
-      case 'menu': save().then(function () { state = null; ui.sheet = 'none'; renderSheet(); $('start').className = 'overlay'; $('startMsg').textContent = ''; refreshContinue(); }); break;
+      case 'menu': save().then(function () { if (saveFailed) { toast('This browser could not store your game, so it stays open. Download a backup from the Menu first.', 8000); return; } state = null; ui.sheet = 'none'; renderSheet(); $('start').className = 'overlay'; $('startMsg').textContent = ''; refreshContinue(); }); break;
       case 'snap': restoreSnapshot(t.getAttribute('data-slot')); break;
       case 'mode':
         res = S.startLine(state, t.getAttribute('data-mode'));
@@ -3371,10 +3402,14 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
       case 'jabandon': if (window.TGGoals && confirm('Give up this journey? Legs you built stay built; you get a new journey in about 10 days.')) { var ab = TGGoals.abandonJourney(state); if (ab) toast('Journey given up'); renderSheet(); scheduleSave(); } break;
       case 'reqdecline': if (window.TGGoals) { var dr = TGGoals.declineRequest(state, id); if (dr) toast(dr.town + ' takes note (mood −5)'); renderSheet(); scheduleSave(); } break;
       case 'gotoline': { var gl = +t.getAttribute('data-id'); if (S.lineById(state, gl)) selectLine(gl); break; }
-      case 'undo':
-        res = S.undoLastStop(state, ui.editing || ui.selLine);
-        if (!res.ok) toast(res.msg); else afterChange();
-        break;
+      case 'undostop': {   // v195: takes the last added stop off this line (it used to undo the last change anywhere)
+        var uL = S.lineById(state, ui.selLine), uM = S.stationMap(state), uId = uL && uL.stations[uL.lastAdd === 'start' && uL.stations.length > 1 ? 0 : uL.stations.length - 1], uB = state.balance;
+        res = S.undoLastStop(state, ui.selLine);
+        if (!res.ok) { toast(res.msg); break; }
+        toast((uM.get(uId) ? uM.get(uId).name : 'The last stop') + ' is off the line, ' + fmt(state.balance - uB) + ' back' + (uL.stations.length < 2 ? '. Now tap the stop it should go to' : ''), 4500);
+        if (uL.stations.length < 2) startEditing(uL.id);   // one stop is not a line: choose another now (Done without one cancels the line)
+        afterChange(); break;
+      }
       case 'reverse': S.reverseLine(state, ui.selLine); afterChange(); break;
       case 'openloop': { var ro = S.openLoop(state, ui.selLine); if (ro.ok) { toast('Loop opened, ' + fmt(ro.refund) + ' back'); afterChange(); } break; }
       case 'delete':
@@ -3408,7 +3443,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
     pendingAt = data.savedAt;
     var snap = Date.now() - lastSnap > 5 * 60 * 1000;
     var p = packRaw(data, atOnce === true, snap ? day : null).then(function (r) {
-      if (!r) return;
+      if (!r) { saveFailed = true; return; }
       if (r.stored) {   // v166: the worker has already written it
         baseAt = data.savedAt; ui.lastSaved = Date.now(); saveFailed = false; if (snap) lastSnap = Date.now();
         if (ui.sheet === 'save') renderSheet();
@@ -3416,7 +3451,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
       }
       if (r.newer) return r.newer;
       return storeRaw(r.raw, day, data.savedAt);
-    }, function () { /* could not pack: try again at the next save */ });
+    }, function () { saveFailed = true; /* could not pack: try again at the next save */ });
     if (savingNow && savingNow.data === data) savingNow.p = p;
     return p;
   }
@@ -3461,7 +3496,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
       else if (!saveFailed) {
         saveFailed = true;
         // out of space? the older copies are the biggest thing we store, so drop them and try the main save once more
-        freeSnapshots().then(function () { return Store.put('main', raw); }).then(function (ok2) {
+        return freeSnapshots().then(function () { return Store.put('main', raw); }).then(function (ok2) {   // v195: waited for, so a backup knows how it went
           if (ok2) { baseAt = at; saveFailed = false; ui.lastSaved = Date.now(); toast('Browser storage was full, so the older copies were deleted. The game is saved.', 5000); }
           else toast('Could not save in this browser (' + (Store.lastError || 'no space') + '). Download a backup from the Menu.', 8000);
         });
@@ -3549,7 +3584,7 @@ var first = sn.shift(); toast('🧭 Journey: you reached ' + (first || sl) + '! 
 
   /* ---------- new game and start screen ---------- */
   function beginGame(st, view) {
-    state = st;
+    state = st; sayQ = []; toastNow = null;
     ui.trip = null; undo.stack = []; undo.cur = null;   // v86: undo starts fresh for each game
     if (!state.chunks) state.chunks = {};
     centerPx = map.project(L.latLng(st.center.lat, st.center.lng), Z);
